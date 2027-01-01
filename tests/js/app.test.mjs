@@ -64,7 +64,7 @@ test("once a shown value is left, Back and Forward go where Hide does", () => {
 // The idle notice.
 function idle(opts = {}) {
   const { session = "s1", ...rest } = opts;
-  return page(() => [], { body: { "data-idle-seconds": "3600", "data-session": session }, ...rest });
+  return page(() => [], { body: { "data-idle-seconds": "3600", "data-activity": "page-proof", "data-session": session }, ...rest });
 }
 const notice = (p) => p.main.querySelector(".idle-notice");
 const stay = (p) => notice(p).querySelector("button");
@@ -100,6 +100,7 @@ test("Stay signed in calls keepalive and resets the timer", async () => {
   assert.equal(p.fetches.length, 1);
   assert.equal(p.fetches[0].url, "/auth/keepalive");
   assert.equal(p.fetches[0].opts.credentials, "same-origin");
+  assert.equal(p.fetches[0].opts.headers["X-Keyring-Activity"], "page-proof");
   assert.equal(notice(p).hidden, true);
   await spoken(p);
   const done = p.main.children[1];
@@ -114,7 +115,7 @@ test("Stay signed in calls keepalive and resets the timer", async () => {
 
 // Somebody half way down a long form.
 test("Stay signed in gives focus back to where it was, without scrolling", async () => {
-  const p = page((h) => [h("input", { name: "notes" })], { body: { "data-idle-seconds": "3600", "data-session": "s1" } });
+  const p = page((h) => [h("input", { name: "notes" })], { body: { "data-idle-seconds": "3600", "data-activity": "page-proof", "data-session": "s1" } });
   const field = p.main.querySelector("input");
   field.focus();
   p.clock.advance(57 * 60_000);
@@ -166,7 +167,7 @@ test("a tab that was asleep forgets nothing before it has heard", () => {
   assert.deepEqual(removed, ["keyring.pins"]);
 });
 
-test("key presses do not reset the idle timer", () => {
+test("synthetic key presses do not reset the idle timer", () => {
   const p = idle();
   p.clock.advance(56 * 60_000);
   p.doc.dispatch("keydown");
@@ -176,7 +177,7 @@ test("key presses do not reset the idle timer", () => {
 });
 
 // The server renewed the session, and no page was loaded to say so.
-test("a download keeps the page from saying the session ended", () => {
+test("a download keeps the page from saying the session ended", async () => {
   // What `closest` finds for the script's selector, on a link and in the text.
   const link = (href) => ({
     closest(s) {
@@ -195,13 +196,15 @@ test("a download keeps the page from saying the session ended", () => {
   for (const [target, kept] of cases) {
     const p = idle();
     p.clock.advance(50 * 60_000);
-    p.doc.dispatch("click", { target });
+    p.doc.dispatch("click", { target, isTrusted: true });
+    await settle();
     p.clock.advance(15 * 60_000);
     assert.equal(notice(p).hidden, kept);
   }
   const p = idle();
   p.clock.advance(50 * 60_000);
-  p.doc.dispatch("submit", { target: {} });
+  p.doc.dispatch("submit", { target: p.main, isTrusted: true });
+  await settle();
   p.clock.advance(15 * 60_000);
   assert.equal(notice(p).hidden, true, "a form that answers with a file");
 });
@@ -279,8 +282,9 @@ test("a tab told late counts from when the session was used", () => {
   tabs[0].asleep = true;
   clock.advance(30 * 60_000);
   idle({ clock, tabs });
-  clock.advance(40 * 60_000);
-  assert.equal(stay(a).hidden, true, "it hasn't heard");
+  clock.skip(40 * 60_000);
+  a.doc.dispatch("visibilitychange");
+  assert.equal(a.body.hidden, true, "covered while waiting for the sleeping tab's messages");
   tabs[0].wake();
   assert.equal(notice(a).hidden, true, "20 minutes left");
   clock.advance(16 * 60_000);
@@ -300,10 +304,9 @@ test("a tab that was signed out stays so when another tab signs in", async () =>
   await spoken(a);
   assert.equal(notice(a).hidden, false);
   assert.match(notice(a).querySelector("p").textContent, /You have been signed out/);
-  // A page of the same session means that it hadn't ended: a download had
-  // kept it going, which no tab hears of.
   idle({ clock, tabs });
-  assert.equal(notice(a).hidden, true);
+  assert.equal(a.body.hidden, true, "a late message cannot uncover a locked page");
+  assert.deepEqual(a.assigned, ["/auth/sign-in?reason=expired"]);
 });
 
 // What was typed or shown stays on a page until somebody closes it, and the one
@@ -315,7 +318,7 @@ test("signing out in one tab takes the others away once it is so", async () => {
   const answer = () => Promise.resolve(over ? { status: 200, redirected: true } : { status: 204, redirected: false });
   const a = idle({ clock, tabs, fetch: answer });
   const b = page((h) => [h("form", { action: "/auth/sign-out", "data-signs-out": "" }), h("form", { action: "/v/kv" })], {
-    clock, tabs, body: { "data-idle-seconds": "3600", "data-session": "s1" },
+    clock, tabs, body: { "data-idle-seconds": "3600", "data-activity": "page-proof", "data-session": "s1" },
   });
   const [out, other] = b.doc.querySelectorAll("form");
   const after = async (form) => {
@@ -327,14 +330,15 @@ test("signing out in one tab takes the others away once it is so", async () => {
   assert.deepEqual(await after(other), []);
   assert.deepEqual(a.fetches, [], "nobody asks for nothing");
   assert.deepEqual(await after(out), [], "not yet, or Keyring refused to");
+  assert.equal(a.fetches[0].opts.headers["X-Keyring-Check"], "page-proof");
+  assert.equal(a.fetches[0].opts.headers["X-Keyring-Activity"], undefined);
   over = true;
   clock.advance(4_000);
   await settle();
   assert.deepEqual(a.assigned, ["/auth/signed-out"], "a slow one is asked about again");
 });
 
-// Its message says to sign in again, and what was typed is still there.
-test("a tab that timed out leaves at a later sign-out, too", async () => {
+test("a tab that timed out already left before a later sign-out", async () => {
   const clock = new Clock();
   const tabs = [];
   const a = idle({ clock, tabs, fetch: () => Promise.resolve({ status: 200, redirected: true }) });
@@ -343,7 +347,7 @@ test("a tab that timed out leaves at a later sign-out, too", async () => {
   tabs[0].onmessage({ data: { out: true } });
   clock.advance(2_000);
   await settle();
-  assert.deepEqual(a.assigned, ["/auth/signed-out"]);
+  assert.deepEqual(a.assigned, ["/auth/sign-in?reason=expired"]);
 });
 
 test("a sign-out that never came is asked about four times", async () => {
@@ -370,7 +374,7 @@ test("a tab with a value on it hides that at a sign-out, and stays", async () =>
     h("p", { "data-copy-status": "" }),
     h("a", { href: "/v/kv/secrets/db", "data-hide-link": "", text: "Hide" }),
   ])], {
-    clock, tabs, body: { "data-idle-seconds": "3600", "data-session": "s1" },
+    clock, tabs, body: { "data-idle-seconds": "3600", "data-activity": "page-proof", "data-session": "s1" },
     fetch: () => Promise.resolve({ status: 200, redirected: true }),
   });
   const field = a.main.querySelector("[data-secret-value]");
@@ -473,4 +477,75 @@ test("the counter says how many characters are left, and isn't a live region", (
 test("the counter leaves a line alone when its field is missing", () => {
   const p = page((h) => [h("p", { "data-count-for": "nothing", text: "Up to 256 characters." })]);
   assert.equal(p.main.querySelector("[data-count-for]").textContent, "Up to 256 characters.");
+});
+
+test("only visible trusted activity asks to extend the session, bounded by total lifetime", async () => {
+  const p = page(() => [], { body: { "data-session": "s1", "data-idle-seconds": "900",
+    "data-remaining": "900", "data-lifetime": "1200", "data-activity": "form-proof" } });
+  p.clock.advance(12 * 60_000);
+  p.doc.dispatch("keydown", { isTrusted: false });
+  p.doc.visibilityState = "hidden";
+  p.doc.dispatch("pointerdown", { isTrusted: true });
+  p.doc.visibilityState = "visible";
+  assert.equal(p.fetches.length, 0);
+  p.doc.dispatch("keydown", { isTrusted: true });
+  p.doc.dispatch("keydown", { isTrusted: true });
+  await settle();
+  assert.equal(p.fetches.length, 1);
+  assert.equal(p.fetches[0].opts.headers["X-Keyring-Activity"], "form-proof");
+  p.clock.advance(4 * 60_000);
+  assert.equal(notice(p).hidden, true);
+  p.clock.advance(5 * 60_000);
+  assert.deepEqual(p.assigned, ["/auth/sign-in?reason=expired"]);
+});
+
+test("a one minute idle limit still warns before it expires", () => {
+  const p = idle({ body: { "data-idle-seconds": "60", "data-remaining": "60", "data-lifetime": "600" } });
+  p.clock.advance(49_000);
+  assert.equal(notice(p).hidden, false);
+  assert.equal(stay(p).hidden, false);
+});
+
+test("loading a page near the maximum cannot buy time in either tab", async () => {
+  const clock = new Clock();
+  const tabs = [];
+  const p = idle({ clock, tabs, body: { "data-session": "s1", "data-idle-seconds": "900",
+    "data-remaining": "45", "data-lifetime": "45", "data-activity": "page-proof" } });
+  await spoken(p);
+  assert.match(notice(p).querySelector("p").textContent, /Save your work/);
+  assert.equal(stay(p).hidden, true);
+  clock.advance(10_000);
+  idle({ clock, tabs, session: "s2" });
+  p.doc.dispatch("keydown", { isTrusted: true });
+  assert.equal(p.fetches.length, 0);
+  clock.advance(36_000);
+  assert.deepEqual(p.assigned, ["/auth/sign-in?reason=expired"]);
+});
+
+test("a passive load with seconds remaining and a failed renewal still expire on time", async () => {
+  const p = idle({ body: { "data-session": "s1", "data-idle-seconds": "900",
+    "data-remaining": "25", "data-lifetime": "9000", "data-activity": "page-proof" },
+    fetch: () => Promise.resolve({ status: 500 }) });
+  p.doc.dispatch("input", { isTrusted: true });
+  await settle();
+  assert.equal(p.fetches.length, 1);
+  p.clock.advance(26_000);
+  assert.equal(p.body.hidden, true);
+  assert.deepEqual(p.assigned, ["/auth/sign-in?reason=expired"]);
+});
+
+test("a late keepalive cannot replace the result of Lock or Sign out", async () => {
+  let resolve;
+  const p = page(h => [h("form", { "data-signs-out": "" })], {
+    body: { "data-idle-seconds": "900", "data-session": "s1", "data-activity": "page-proof" },
+    fetch: () => new Promise(done => { resolve = done; }),
+  });
+  const form = p.doc.querySelector("form");
+  p.doc.dispatch("pointerdown", { isTrusted: true, target: { form } });
+  assert.equal(p.fetches.length, 0);
+  p.doc.dispatch("keydown", { isTrusted: true });
+  p.doc.dispatch("submit", { isTrusted: true, target: form });
+  resolve({ status: 200, redirected: true });
+  await settle();
+  assert.deepEqual(p.assigned, []);
 });

@@ -13,7 +13,7 @@
   <script src="{{ crate::routes::assets::url("tags.js") }}" defer></script>
   {%- block scripts %}{% endblock %}
 </head>
-<body data-idle-seconds="{{ shell.idle_seconds() }}" data-session="{{ shell.session_tag() }}">
+<body data-idle-seconds="{% if let Some(user) = shell.user %}{{ user.idle }}{% endif %}" data-session="{{ shell.session_tag() }}"{% if let Some(user) = shell.user %} data-remaining="{{ user.remaining }}" data-lifetime="{{ user.lifetime }}" data-activity="{{ user.csrf }}"{% endif %}>
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header">
     <a class="brand" href="/">{{ icons::brand_logo(30, "hdr") }}<span>Keyring</span></a>
@@ -34,8 +34,10 @@
     </form>
     <div class="account">
       <span class="account-name">{{ icons::icon("myaccess", "account-icon") }}<span>{{ user.name }}</span></span>
+      <a href="/status">Status</a>
       <form method="post" action="/auth/sign-out" data-pins-clear data-signs-out>
         <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <button type="submit" class="button-link" formaction="/auth/lock">Lock</button>
         <button type="submit" class="button-link">Sign out</button>
       </form>
     </div>

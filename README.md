@@ -238,7 +238,7 @@ The vaults you can see across subscriptions, with how each one is set up.
 
 The sign-in page.
 
-<img src="docs/images/screenshots/sign-in.png" alt="Sign in to Keyring page explaining that Keyring acts as you and signs you out after 60 minutes idle or 12 hours, with a Sign in with Microsoft button" width="800">
+<img src="docs/images/screenshots/sign-in.png" alt="Sign in to Keyring page explaining that Keyring acts as you and shows the idle and maximum session limits, with a Sign in with Microsoft button" width="800">
 
 The secrets list on a phone. The navigation moves to the top and the table scrolls sideways.
 
@@ -359,7 +359,7 @@ The threats reviewers ask about first:
 | ID | Threat | What stops it | What is left |
 | --- | --- | --- | --- |
 | T1 | Keyring used to reach vaults a person can't | User vault operations use the person's delegated token. Check the service identity for direct and inherited access to user vaults | An unintended grant can give the service identity separate access |
-| T2 | Stolen session cookie | Random 256-bit ID in an http-only `__Host-` cookie, 1 hour idle and 12 hours absolute, server-side sign-out, optional step-up | Works until the session ends. Set `KEYRING_STEP_UP_MAX_AGE` |
+| T2 | Stolen session cookie | Random 256-bit ID in an http-only `__Host-` cookie, configurable idle and maximum lifetimes, server-side lock and sign-out, optional step-up | Works until the session ends. Set `KEYRING_STEP_UP_MAX_AGE` |
 | T3 | Managed identity used with nobody signed in | The app registration is delegated-only, and on-behalf-of needs a person's token | Holds only while no application permission is added |
 | T5 | Cross-site request forgery | Vault-bound form token and an Origin check on every mutating route, tested | The Event Grid webhook is exempt and checks an Entra token instead (T10) |
 | T6 | Made-up audit rows | The identity can only append to one rule; it can't read, change or delete rows | Check a row that matters against Key Vault's own log |
@@ -530,6 +530,8 @@ Each of these is a Keyring control. Key Vault doesn't know about it, and the Azu
 
 | Variable | Default | What it's for |
 | --- | --- | --- |
+| `KEYRING_SESSION_IDLE_MINUTES` | `60` or the maximum, whichever is shorter | Whole minutes without user activity, 1 to 10080. New install examples set `15`. Must not exceed `KEYRING_SESSION_MAX_MINUTES` |
+| `KEYRING_SESSION_MAX_MINUTES` | `720` | Whole minutes since sign-in, 1 to 10080. New install examples set `720`. Activity cannot extend this limit |
 | `KEYRING_STEP_UP_AUTH_CONTEXT` | Unset | A Conditional Access authentication context ID, `c1` to `c99`. Before a reveal, private key download, rollback, copy to another vault, purge, sharing or revoking a share, turning on a PIM role, or loosening a reveal limit, Keyring checks the sign-in met it and, if not, asks Entra for it. See [Step-up](docs/deploy.md#step-up-before-sensitive-actions) |
 | `KEYRING_STEP_UP_MAX_AGE` | Unset | Minutes, 1 to 720, since the person last signed in for those same actions to go ahead. Older, and Keyring asks for a fresh sign-in. For tenants without Conditional Access |
 | `KEYRING_REQUIRE_REASON` | `off` | `off`, `reveal` or `all`. With `reveal`, Keyring asks for a reason (5 to 200 characters) before it shows, copies or shares a secret, downloads a private key or loosens a reveal limit; with `all`, before every change too. The reason goes on the audit event. See [Reasons](docs/deploy.md#a-reason-before-a-value-is-shown) |
@@ -581,7 +583,15 @@ All optional. Email is off unless `KEYRING_NOTIFY_ACS_ENDPOINT` is set, and ever
 
 Seven more variables exist for the test suite only: `ENTRA_AUTHORITY_HOST`, `KEYRING_TEST_MANAGEMENT_URL`, `KEYRING_TEST_KEYVAULT_URL`, `KEYRING_TEST_LOGANALYTICS_URL`, `KEYRING_TEST_GRAPH_URL`, `KEYRING_TEST_AUDIT_INGESTION_URL` and `KEYRING_TEST_NOTIFY_ACS_URL`. They send people's tokens (and, for the authority host, the audit ingestion URL and the ACS URL, the client secret or the managed identity's token) to another server. Leave them unset. Keyring logs a warning at start naming any that are set.
 
-Sessions live in memory, so restarting Keyring signs everyone out. A request that hits a bug (a panic) gets an error page; other people's sessions carry on. If you run more than one copy, use sticky sessions. A session ends after one hour without a request, or 12 hours after sign-in. With JavaScript on, the page warns a few minutes before the hour runs out and offers to keep you signed in.
+### Sessions
+
+A session ends when either limit is reached. Background refreshes do not reset the idle timer. With JavaScript on, the page warns you before idle expiry and offers to keep you signed in.
+
+New install examples set a 15-minute idle limit and a maximum of 12 hours after sign-in. Keyring keeps no install history. Upgrading with both settings absent preserves the previous 60-minute idle limit and 720-minute maximum. While signed in, open `/status` to compare the effective limits with the recommended 15 and 720 minutes.
+
+Choose **Lock** to end your local Keyring session and require a fresh sign-in. **Sign out** also asks Entra to sign you out.
+
+Sessions live in memory, so restarting Keyring signs everyone out. A request that hits a bug (a panic) gets an error page; other people's sessions carry on. If you run more than one copy, use sticky sessions.
 
 ### Behind a proxy
 

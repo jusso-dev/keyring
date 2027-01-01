@@ -23,7 +23,7 @@ Everyone who uses Keyring.
 
 1. Open Keyring's address in your browser.
 
-   You see **Sign in to Keyring**, which says Keyring acts as you, and how long you can stay signed in: it signs you out after 60 minutes without activity, and after 12 hours in any case.
+   **Sign in to Keyring** shows how long you can stay signed in. New installation examples allow 15 minutes without activity and 720 minutes (12 hours) from sign-in. Your installation can use different limits.
 
    ![The sign-in page.](../images/screenshots/sign-in.png)
 
@@ -83,17 +83,27 @@ Everyone who uses Keyring.
 
 ### Stay signed in, and sign out
 
-10. Leave Keyring open if you like. A few minutes before the 60 minutes without activity run out, a notice offers **Stay signed in**. Select it to carry on. Using Keyring in one tab keeps the others signed in. If the time does run out, the page says "You have been signed out because nothing happened for a while."
+10. Select **Status** beside your name. Compare each effective limit with the recommendation. The first limit reached ends the session. Only the deployment administrator can change these settings.
 
-11. Select **Sign out** at the top right when you are done.
+    ![Status compares the idle limit and total lifetime with the recommendations.](../images/guides/01-session-status.png)
 
-    You see **You're signed out**, with "Close this tab if you're on a shared computer." and **Sign in again**. Keyring's other tabs go there too, a few seconds later. One that shows a secret's value hides it and stays open, as only that page can clear what you copied from it.
+11. With JavaScript on, typing, pressing a button or scrolling with the wheel tells Keyring you're working. Background requests don't count. Before the idle limit, choose **Stay signed in** to keep working across tabs. When the total time is nearly up, save your work. You can only start a new session by signing in again.
+
+    When time runs out the browser returns to sign-in. A sleeping tab can take until it wakes. Without JavaScript, use a link or submit a form before the deadline. Browsers that don't identify a navigation as user-initiated may need you to sign in again sooner. The server checks the limits even if a page remains visible.
+
+12. Choose **Lock** before stepping away. This ends the local session, including pending imports and uploads. Wait for **Keyring is locked**. Keyring will ask Microsoft for a fresh sign-in. Lock your device too, especially if other tabs or apps are open.
+
+    ![The locked page asks you to sign in again.](../images/guides/01-locked.png)
+
+13. Choose **Sign out** when finished. Keyring ends the session first, then asks Microsoft to sign you out when the provider offers sign-out. Complete any Microsoft prompts. If Microsoft is unavailable, the local session still ends.
+
+    Other tabs check for sign-out a few seconds later. A tab showing a value hides it and stays open to try to clear the clipboard. Close all tabs on a shared device. Neither action can retrieve a copy or download.
 
 ## What Keyring checks
 
 | Check | What you see |
 | --- | --- |
-| You've been inactive for 60 minutes, or signed in 12 hours ago | **Sign in to Keyring** with "Your session has ended. Sign in again to carry on." |
+| Either session limit has been reached | **Sign in to Keyring** with "Your session has ended. Sign in again to carry on." |
 | You were signed out while saving a form | "You were signed out before that was saved, so nothing changed. Sign in again, then enter it again." |
 | You can't see any vaults | "You can't see any vaults yet." with what to ask for: the Reader role where your team's vaults live, plus a Key Vault role |
 | A form came from somewhere other than Keyring, or from a tab opened before you last signed in | "This request didn't come from Keyring, so it was refused. Go back to Keyring and try again." or **That didn't go through** |
@@ -101,7 +111,7 @@ Everyone who uses Keyring.
 
 ## What is recorded
 
-Keyring writes `session.sign_in` when you sign in, `session.sign_in_failed` when a sign-in fails, `session.sign_out` when you sign out and `session.expired` when a session runs out, or makes way for a newer one. Browsing, choosing a vault and searching write nothing.
+Keyring writes `session.sign_in` when you sign in, `session.sign_in_failed` when a sign-in fails, `session.sign_out` when you lock or sign out and `session.expired` when a session runs out, or makes way for a newer one. Browsing, choosing a vault and searching write nothing.
 
 ## Troubleshooting
 

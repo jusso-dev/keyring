@@ -60,6 +60,21 @@ pub async fn require_session(
             session::SessionLookup::Ready(session, _in_flight) => {
                 crate::audit::note_session(&session);
                 crate::audit::keep_session(session.clone());
+                // Automatic refresh, HEAD, polling and subresources are passive.
+                // Modern browsers mark navigations activated by a user gesture.
+                if matches!(*req.method(), Method::GET | Method::POST)
+                    && req
+                        .headers()
+                        .get("sec-fetch-user")
+                        .is_some_and(|v| v == "?1")
+                    && req
+                        .headers()
+                        .get("sec-fetch-mode")
+                        .is_some_and(|v| v == "navigate")
+                    && req.uri().path() != "/auth/keepalive"
+                {
+                    session.record_activity();
+                }
                 req.extensions_mut().insert(CurrentSession(session));
                 return next.run(req).await;
             }

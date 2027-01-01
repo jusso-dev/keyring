@@ -297,7 +297,7 @@ input::placeholder { color: var(--color-ink-2); opacity: 1; }
   white-space: nowrap;
   flex: none;
 }
-.account form { margin: 0; }
+.account form { display: flex; gap: var(--space-xs); margin: 0; }
 .account-name {
   display: inline-flex;
   align-items: center;

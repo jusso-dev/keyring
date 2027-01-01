@@ -438,6 +438,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         )
         .route("/search", get(search::page))
         .route("/generator", get(generator::page).post(generator::generate))
+        .route("/status", get(auth::status))
         .route("/auth/keepalive", get(auth::keepalive))
         // Adds "Activate" to a Key Vault RBAC 403 page when the person has
         // an eligible PIM role for it. Inside the session check.
@@ -466,6 +467,11 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route(
             "/auth/sign-out",
             // The address of a page that refused to: nothing is there to see.
+            audited(Action::SessionSignOut, auth::sign_out)
+                .get(async || axum::response::Redirect::to("/")),
+        )
+        .route(
+            "/auth/lock",
             audited(Action::SessionSignOut, auth::sign_out)
                 .get(async || axum::response::Redirect::to("/")),
         )

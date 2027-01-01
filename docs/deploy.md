@@ -174,6 +174,7 @@ App Service (`infra/app-service/main.bicep`):
 | `useManagedIdentityForRegistry` | Pull from a private ACR with the app's identity | `false` |
 | `clientId` | App registration's client ID | Required |
 | `appBaseUrl` | Public URL, matching the redirect URI | Required |
+| `sessionIdleMinutes`, `sessionMaxMinutes` | [Session limits](#session-limits) for all users, in whole minutes | New examples use 15 and 720. Omit both to keep 60 and 720 |
 | `configVaultName` | Globally unique vault name | Required |
 | `tenantId` | Entra tenant | The subscription's tenant |
 | `location` | Region | The resource group's |
@@ -230,9 +231,24 @@ Container Apps (`infra/container-apps/main.bicep`) has the same required paramet
 | `writeLockAccount` | Existing storage account for shared write claims. Required with multiple replicas. See **Concurrent writes** below. | empty |
 | `replicas` | Copies to run. Sessions are in memory, so more than 1 turns on sticky sessions | `1` |
 
-Container Apps takes `allowPurge`, `tenantId`, `location`, `tags`, `apiScope`, `logLevel`, `logFormat`, `trustedProxyHops`, `stepUpAuthContext`, `stepUpMaxAge`, `requireReason`, `reasonTicketPattern`, `passwordPolicy`, `requireOwner`, `sharing`, `shareMaxDays`, `eventGridAudience`, `eventGridSubscriptions`, `staleAfterDays`, `expiryWarnDays`, `auditWorkspaceId`, `auditRetentionInDays`, `auditTotalRetentionInDays`, `auditRequired`, `clientSecretExpires`, `useFederatedCredential`, `zoneRedundant`, `configVaultPrivateEndpointSubnetId`, `vaultPrivateDnsZoneId` and the `notify*` parameters too, but not `skuName`, `logAnalyticsWorkspaceId` or the other App Service network parameters. It always sends logs to the workspace it creates.
+Container Apps takes `sessionIdleMinutes`, `sessionMaxMinutes`, `allowPurge`, `tenantId`, `location`, `tags`, `apiScope`, `logLevel`, `logFormat`, `trustedProxyHops`, `stepUpAuthContext`, `stepUpMaxAge`, `requireReason`, `reasonTicketPattern`, `passwordPolicy`, `requireOwner`, `sharing`, `shareMaxDays`, `eventGridAudience`, `eventGridSubscriptions`, `staleAfterDays`, `expiryWarnDays`, `auditWorkspaceId`, `auditRetentionInDays`, `auditTotalRetentionInDays`, `auditRequired`, `clientSecretExpires`, `useFederatedCredential`, `zoneRedundant`, `configVaultPrivateEndpointSubnetId`, `vaultPrivateDnsZoneId` and the `notify*` parameters too, but not `skuName`, `logAnalyticsWorkspaceId` or the other App Service network parameters. It always sends logs to the workspace it creates.
 
 Both templates list every app setting, so a setting added by hand in the portal is removed by the next deployment. Use the parameters instead.
+
+### Session limits
+
+For a new installation, copy the supplied example. Bicep uses `sessionIdleMinutes` and `sessionMaxMinutes`. Terraform uses `session_idle_minutes` and `session_max_minutes`. For a direct install, use these app settings.
+
+```dotenv
+KEYRING_SESSION_IDLE_MINUTES=15
+KEYRING_SESSION_MAX_MINUTES=720
+```
+
+Each value must be a whole number of minutes from 1 to 10080. The idle limit cannot exceed the maximum. Background refreshes do not reset the idle timer. The maximum runs from sign-in, even while someone is active.
+
+**Upgrading.** Keyring keeps no install history. If both settings are absent, the previous limits still apply (60 minutes idle and 720 minutes total). If you set only a maximum below 60 minutes, the idle limit falls to match it. To adopt the shorter idle limit on upgrade, set `KEYRING_SESSION_IDLE_MINUTES=15` explicitly.
+
+After deployment, sign in and open **Status**. Compare both limits, including any **Longer than recommended** warning. Record the reason and owner for an extension. These are installation settings. A user cannot change them. Changes require a restart, which ends all active sessions. See [leaver and account procedures](admin/admin-sops.md#closing-access-for-a-leaver).
 
 ## 4. Set the secrets
 
@@ -277,6 +293,8 @@ If a reverse proxy or gateway sits in front, `appBaseUrl` must be the address th
 2. Open `https://<your-host>/` and sign in. Check your name on **Home**. A bookmark can return you directly to the page you requested.
 3. Select **Vaults**. Check that a test vault appears. Reader on the vault, resource group or subscription lets you find it.
 4. Select **Open** beside that vault. Check the **Secrets** list. Reading metadata also needs data access, such as Key Vault Reader on an RBAC vault. If the vault appears but the list is refused, check the signed-in user's role and the vault network settings. You do not need to reveal a value.
+
+While signed in, open `/status` to compare the effective idle and maximum limits with 15 and 720 minutes. Choose **Lock** (`POST /auth/lock`) to end the local session and check that Keyring requires a fresh sign-in. **Sign out** also requests Entra sign-out.
 
 See [Getting started](guides/01-getting-started.md#find-your-way-around) for pictures of Home and the vault list.
 
@@ -600,7 +618,7 @@ Two optional settings, which can be used alone or together. With neither, nothin
 
 A bad value (`c0`, `c100`, `15m`) stops Keyring at start rather than turning the check off.
 
-**This is a check Keyring makes, not Key Vault.** Key Vault doesn't know about it, so anyone with access can still read the same values with the Azure CLI or the portal. It raises the bar for someone holding a stolen Keyring session cookie, but only while that session's own sign-in doesn't meet the settings. Once a person has confirmed it's them, their session meets an authentication context until it ends (12 hours at most), so a cookie stolen after that passes too. Set `stepUpMaxAge` as well to make it lapse sooner. To make Key Vault itself need the stronger sign-in, use a Conditional Access policy on Azure Key Vault (or Azure management) as a cloud app as well.
+**This is a check Keyring makes, not Key Vault.** Key Vault doesn't know about it, so anyone with access can still read the same values with the Azure CLI or the portal. It raises the bar for someone holding a stolen Keyring session cookie, but only while that session's own sign-in doesn't meet the settings. Once a person has confirmed it's them, their session meets an authentication context until it ends (at most `KEYRING_SESSION_MAX_MINUTES` minutes after sign-in), so a cookie stolen after that passes too. Set `stepUpMaxAge` as well to make it lapse sooner. To make Key Vault itself need the stronger sign-in, use a Conditional Access policy on Azure Key Vault (or Azure management) as a cloud app as well.
 
 ### Create the authentication context
 

@@ -13,3 +13,7 @@ sku_name                 = "P0v3"
 replicas                 = 1
 zone_redundant           = false
 use_federated_credential = true
+
+# New installs. Omit both on upgrade to keep 60 idle minutes and a 720-minute maximum.
+session_idle_minutes = 15
+session_max_minutes  = 720

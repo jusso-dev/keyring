@@ -93,6 +93,12 @@ Not checked: `packer build` itself, a real gallery image, Trusted Launch, `waage
 
 `securityType` (`security_type`) `ConfidentialVM` needs a size from the DC or EC families, which is the default with it, and those sizes can't run Trusted Launch. The example files set an ordinary size, so take `vmSize` (`vm_size`) out. It also needs an image of your own: Microsoft [doesn't list Azure Linux](https://learn.microsoft.com/azure/confidential-computing/confidential-vm-overview#os-support) among the systems confidential VMs support, and both the stock image and the Packer template here are Azure Linux. Build one on a listed system with the binary, `systemd/keyring.service` and `scripts/fetch-config-secrets.sh`, in a definition with `SecurityType=ConfidentialVM`. This hasn't been tried yet.
 
+## Session limits
+
+The Bicep, Terraform and cloud-init examples sign users out after 15 minutes of inactivity or 720 minutes from sign-in, whichever comes first. Keep an existing parameter file on upgrade. Omitting both settings keeps the previous 60 and 720 minutes and adds no lines to cloud-init.
+
+Only deployment administrators can change [the two limits](../terraform/README.md#session-limits). Cloud-init writes `KEYRING_SESSION_IDLE_MINUTES` and `KEYRING_SESSION_MAX_MINUTES` to `/etc/keyring/keyring.env`, which systemd reads when starting Keyring.
+
 ## Changing a setting or the image
 
 Keyring's settings reach the VM as cloud-init `customData`, which Azure reads once, at the first boot, and refuses to change on an existing VM (`PropertyChangeNotAllowed`). The same goes for the image. Sessions are in memory and secrets are in the config vault, so the VM can be replaced. One thing goes with its disk: Keyring's log, audit events included. Set `auditWorkspaceId` to have those in Log Analytics, or save the journal first (`journalctl -u keyring`). Then replace it:

@@ -16,6 +16,10 @@ use_federated_credential = true
 replicas                 = 1
 zone_redundant           = false
 
+# New installs. Omit both on upgrade to keep 60 idle minutes and a 720-minute maximum.
+session_idle_minutes = 15
+session_max_minutes  = 720
+
 # Enterprise governance controls (optional)
 # step_up_auth_context  = "c1"
 # step_up_max_age       = 15

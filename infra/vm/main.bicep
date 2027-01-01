@@ -112,6 +112,16 @@ param logLevel string = ''
 ])
 param logFormat string = 'json'
 
+@description('Minutes of inactivity before sign-out. Omit to keep 60 minutes on upgrade. Must not exceed sessionMaxMinutes.')
+@minValue(1)
+@maxValue(10080)
+param sessionIdleMinutes int?
+
+@description('Maximum session lifetime in minutes, even with activity. Omit to keep 720 minutes on upgrade.')
+@minValue(1)
+@maxValue(10080)
+param sessionMaxMinutes int?
+
 @description('Conditional Access authentication context ID (c1 to c99). Leave empty to disable.')
 param stepUpAuthContext string = ''
 
@@ -244,10 +254,11 @@ var notifyCheck = useNotify || (empty(notifyTypes) && empty(notifyAdmins) && emp
 var secretExpiryCheck = empty(clientSecretExpires) || !useFederatedCredential ? 'ok' : fail('clientSecretExpires is only for a client secret. With useFederatedCredential there is none to expire.')
 var privateVaultOk = empty(configVaultPrivateEndpointSubnetId) || !empty(vaultPrivateDnsZoneId)
 var privateVaultCheck = privateVaultOk ? 'ok' : fail('configVaultPrivateEndpointSubnetId needs vaultPrivateDnsZoneId.')
+var sessionCheck = (sessionIdleMinutes ?? 1) <= (sessionMaxMinutes ?? 720) ? 'ok' : fail('sessionIdleMinutes must not exceed sessionMaxMinutes.')
 var isConfidential = securityType == 'ConfidentialVM'
 
 module config '../modules/config-vault.bicep' = {
-  name: '${name}-config${privateVaultCheck == 'ok' && expiryCheck == 'ok' ? '' : '-invalid'}'
+  name: '${name}-config${sessionCheck == 'ok' && privateVaultCheck == 'ok' && expiryCheck == 'ok' ? '' : '-invalid'}'
   params: {
     location: location
     vaultName: configVaultName
@@ -319,6 +330,8 @@ var envLines = concat(
   empty(logFormat) ? [] : ['KEYRING_LOG_FORMAT=${logFormat}'],
   staleAfterDays == 0 ? [] : ['KEYRING_STALE_AFTER_DAYS=${string(staleAfterDays)}'],
   expiryWarnDays == 0 ? [] : ['KEYRING_EXPIRY_WARN_DAYS=${string(expiryWarnDays)}'],
+  sessionIdleMinutes == null ? [] : ['KEYRING_SESSION_IDLE_MINUTES=${string(sessionIdleMinutes)}'],
+  sessionMaxMinutes == null ? [] : ['KEYRING_SESSION_MAX_MINUTES=${string(sessionMaxMinutes)}'],
   empty(stepUpAuthContext) ? [] : ['KEYRING_STEP_UP_AUTH_CONTEXT=${stepUpAuthContext}'],
   stepUpMaxAge == 0 ? [] : ['KEYRING_STEP_UP_MAX_AGE=${string(stepUpMaxAge)}'],
   empty(requireReason) ? [] : ['KEYRING_REQUIRE_REASON=${requireReason}'],

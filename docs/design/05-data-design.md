@@ -6,11 +6,11 @@ Keyring uses Key Vault as its system of record. The table below covers server me
 
 | Data | Where | Lifetime | Notes |
 |---|---|---|---|
-| Session ID | Browser cookie (`__Host-` prefixed over HTTPS, http-only, `SameSite=Lax`) | Until sign-out, one hour idle or 12 hours | A random 256-bit value. The only thing the server knows the browser by |
+| Session ID | Browser cookie (`__Host-` prefixed over HTTPS, http-only, `SameSite=Lax`) | Valid until lock, sign-out, idle expiry or the maximum lifetime, whichever comes first | A random 256-bit value. The only thing the server knows the browser by |
 | The person's access token for Keyring's API, refresh token, ID token claims (`oid`, `tid`, UPN, `acrs`, `auth_time`) | Server memory, in the session | The session | `AccessToken` and `Secret` wrappers print `[redacted]` and are zeroised when dropped |
 | Exchanged OBO tokens (Key Vault, ARM, Log Analytics, and Microsoft Graph with sharing on) | Server memory, per session, per resource | Until five minutes before expiry, or the session ends | Never shared between sessions |
 | Each vault's item list (names and properties) | Server memory, per session | 60 seconds; dropped by a form post to that vault | The `Item` type has no field for a value. A partly read vault isn't kept |
-| Where each page of a secrets list starts | Server memory, per session | Until an hour without use, or another vault is opened; dropped by a form post to that vault | Key Vault's own next-page links, for one vault, at most 256 |
+| Where each page of a secrets list starts | Server memory, per session | Until the cache expires, the session ends, another vault opens or someone posts a form to that vault | Key Vault's own next-page links, for one vault, at most 256 |
 | The vaults the person can see | Server memory, per session | 60 seconds; dropped after a PIM change, and when My access is opened | Names, IDs, tags and settings from Resource Graph. An empty or partial list isn't kept |
 | Permission hints per scope | Server memory, per session | 5 minutes; dropped after a PIM change, and when My access is opened | Only a hint. At most 500 scopes |
 | One-use form IDs | Server memory, per session | The session, the last 100 | So that a reloaded page of results doesn't do its work twice |

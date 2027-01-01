@@ -931,6 +931,11 @@ async fn sign_out_needs_csrf_clears_session_and_calls_entra() {
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let target = url::Url::parse(location(&res)).unwrap();
     assert_eq!(target.path(), "/logout");
+    assert!(
+        set_cookies(&res)
+            .iter()
+            .any(|c| c.starts_with("keyring_login=;"))
+    );
     assert_eq!(
         query(&target, "post_logout_redirect_uri").as_deref(),
         Some("http://localhost:3000/auth/signed-out")
@@ -1629,4 +1634,204 @@ async fn what_entra_may_leave_out_doesnt_stop_a_sign_in() {
             assert_eq!(location(&res), "/auth/signed-out", "{what}");
         }
     }
+}
+
+#[tokio::test]
+async fn session_lock_revokes_before_reauthentication() {
+    let h = Harness::new().await;
+    let (session, _) = h.sign_in("%2F").await;
+    let cookies = std::slice::from_ref(&session);
+    assert_eq!(
+        h.post("/auth/lock", cookies, "csrf=wrong").await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let html = body(h.get("/status", cookies).await).await;
+    assert!(html.contains("Lock") && html.contains("Longer than recommended"));
+    let csrf = html
+        .split("name=\"csrf\" value=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let res = h.post("/auth/lock", cookies, &format!("csrf={csrf}")).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&res), "/auth/sign-in?reason=locked");
+    let marker = set_cookies(&res)
+        .into_iter()
+        .find(|c| c.starts_with("keyring_session=locked;"))
+        .unwrap();
+    assert!(
+        set_cookies(&res)
+            .iter()
+            .any(|c| c.starts_with("keyring_login=;"))
+    );
+    for cookie in [session, cookie_pair(&marker)] {
+        let cookies = std::slice::from_ref(&cookie);
+        assert_eq!(
+            h.get("/auth/keepalive", cookies).await.status(),
+            StatusCode::SEE_OTHER
+        );
+        let next = h.get("/auth/start", cookies).await;
+        assert_eq!(
+            query(&url::Url::parse(location(&next)).unwrap(), "prompt").as_deref(),
+            Some("login")
+        );
+    }
+}
+
+#[tokio::test]
+async fn session_status_uses_the_installation_limits() {
+    for (idle, max, longer) in [
+        ("15", "720", false),
+        ("5", "45", false),
+        ("30", "720", true),
+        ("15", "900", true),
+    ] {
+        let w = support::world_with(&[
+            ("KEYRING_SESSION_IDLE_MINUTES", idle),
+            ("KEYRING_SESSION_MAX_MINUTES", max),
+        ])
+        .await;
+        let (status, html) = w.page("/status").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains(&format!(
+            "data-idle-seconds=\"{}\"",
+            idle.parse::<u64>().unwrap() * 60
+        )));
+        assert!(html.contains(&format!("{max} minutes")));
+        assert_eq!(html.contains("Longer than recommended"), longer);
+    }
+}
+
+#[tokio::test]
+async fn leaver_restart_rejects_existing_cookies_and_denied_sign_in() {
+    let h = Harness::new().await;
+    let (one, _) = h.sign_in("%2F").await;
+    let (two, _) = h.sign_in("%2F").await;
+    *h.idp.state.behaviour.lock().unwrap() = TokenBehaviour::Error("invalid_grant");
+    for c in [&one, &two] {
+        assert_eq!(
+            h.get("/auth/keepalive", std::slice::from_ref(c))
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    drop(h.app);
+    let start = std::time::Instant::now();
+    let config = support::config_with(&h.idp.authority(), "http://localhost:3000");
+    let h = Harness {
+        app: keyring::app(keyring::AppState::new(config)),
+        idp: h.idp,
+    };
+    for c in [one, two] {
+        let cookies = std::slice::from_ref(&c);
+        assert_eq!(
+            h.get("/status", cookies).await.status(),
+            StatusCode::SEE_OTHER
+        );
+        assert_eq!(
+            h.post("/generator", cookies, "").await.status(),
+            StatusCode::SEE_OTHER
+        );
+    }
+    println!(
+        "Leaver drill: replacement router rejected two cookies on GET and POST in {:?}",
+        start.elapsed()
+    );
+    let (url, login) = h.start("%2F").await;
+    let state = query(&url, "state").unwrap();
+    let denied = h
+        .get(&format!("/auth/callback?code=abc&state={state}"), &[login])
+        .await;
+    assert!(
+        !set_cookies(&denied)
+            .iter()
+            .any(|c| c.starts_with("keyring_session="))
+    );
+    assert_ne!(denied.status(), StatusCode::SEE_OTHER);
+    println!(
+        "Leaver drill: denied new sign-in confirmed at {:?}",
+        start.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn session_activity_requires_a_navigation_or_the_current_pages_proof() {
+    use std::time::{Duration, Instant};
+    let w = support::world_with(&[("KEYRING_SESSION_IDLE_MINUTES", "15")]).await;
+    let store = &w.state.sessions;
+    let (name, id) = w.cookie.split_once('=').unwrap();
+    let user = store.get(id).unwrap();
+    for (path, method, navigate, proof, renewed, status) in [
+        ("/status", "GET", false, None, false, 200),
+        ("/status", "GET", true, None, true, 200),
+        ("/status", "HEAD", true, None, false, 200),
+        ("/auth/keepalive", "GET", true, None, false, 204),
+        ("/auth/keepalive", "GET", false, Some(false), false, 401),
+        ("/auth/keepalive", "HEAD", false, Some(true), false, 204),
+        ("/auth/keepalive", "GET", false, Some(true), true, 204),
+    ] {
+        let now = Instant::now();
+        let id = store.create_at(
+            user.user.clone(),
+            user.tokens(),
+            now - Duration::from_secs(840),
+        );
+        let mut req = Request::builder()
+            .uri(path)
+            .method(method)
+            .header(COOKIE, format!("{name}={id}"));
+        if navigate {
+            req = req
+                .header("sec-fetch-mode", "navigate")
+                .header("sec-fetch-user", "?1");
+        }
+        if let Some(current) = proof {
+            let token = if current {
+                store.get(&id).unwrap().csrf_token()
+            } else {
+                w.csrf.clone()
+            };
+            // Polling from an old tab must distinguish a different login
+            // from the original session, without refreshing either.
+            let check = Request::get("/auth/keepalive")
+                .header(COOKIE, format!("{name}={id}"))
+                .header("x-keyring-check", &token)
+                .body(Body::empty())
+                .unwrap();
+            let answer = w.app.clone().oneshot(check).await.unwrap();
+            assert_eq!(answer.status(), if current { 204 } else { 401 });
+            req = req.header("x-keyring-activity", token);
+        }
+        let res = w
+            .app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), status);
+        store.sweep_at(now + Duration::from_secs(120));
+        assert_eq!(
+            store.get(&id).is_some(),
+            renewed,
+            "{method} {path}, navigation={navigate}, current proof={proof:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn leaver_vault_refusal_stops_the_next_read_in_a_live_session() {
+    let w = support::world_with(&[]).await;
+    let path = "/v/kv-test/secrets/db-password/reveal";
+    w.kv.state.put("db-password", "drill-sample");
+    assert_eq!(w.post(path, &[]).await.status(), StatusCode::OK);
+    *w.kv.state.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    let start = std::time::Instant::now();
+    let denied = w.post(path, &[]).await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert!(!body(denied).await.contains("drill-sample"));
+    println!("Leaver drill: next read refused in {:?}", start.elapsed());
+    assert_eq!(w.page("/status").await.0, StatusCode::OK);
 }

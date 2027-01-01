@@ -4,6 +4,8 @@
 
 Every environment variable Keyring reads, from `src/config.rs`. A test in `tests/integration/docs.rs` fails if a `KEYRING_*` setting the code reads is missing from this table. Every setting is checked at start: a value Keyring can't use stops it starting with a message naming the setting. Settings marked *Test only* make Keyring log a warning at start when set; leave them unset in real deployments.
 
+Keyring keeps no install history. Upgrades with both session settings absent retain 60 minutes idle and 720 minutes total. Background refreshes do not count as activity.
+
 ::: compact
 | Setting | Default | Meaning |
 |---|---|---|
@@ -25,6 +27,8 @@ Every environment variable Keyring reads, from `src/config.rs`. A test in `tests
 | `KEYRING_ALLOW_PURGE` | Off | `true` allows permanent deletes |
 | `KEYRING_STALE_AFTER_DAYS` | `365` | Days before "Not changed in over ..." shows, 1 to 3650 |
 | `KEYRING_EXPIRY_WARN_DAYS` | `30` | Days before expiry when an item is a warning on vault health, Home and the executive report, 1 to 365 |
+| `KEYRING_SESSION_IDLE_MINUTES` | `60` or the maximum, whichever is shorter | Whole minutes without user activity, 1 to 10080. New install examples set `15`. Must not exceed `KEYRING_SESSION_MAX_MINUTES` |
+| `KEYRING_SESSION_MAX_MINUTES` | `720` | Whole minutes since sign-in, 1 to 10080. New install examples set `720`. Activity cannot extend this limit |
 | `KEYRING_STEP_UP_AUTH_CONTEXT` | Off | Conditional Access authentication context, `c1` to `c99`, before sensitive actions |
 | `KEYRING_STEP_UP_MAX_AGE` | Off | Minutes since sign-in, 1 to 720, for those actions |
 | `KEYRING_REQUIRE_REASON` | `off` | `off`, `reveal` or `all` |
@@ -185,6 +189,8 @@ From the templates. `<name>` is the `name` parameter; examples use `keyring`.
 | Screen | Address | Notes |
 |---|---|---|
 | Sign in, signed out | `/auth/sign-in`, `/auth/signed-out` | No session needed |
+| Lock | `POST /auth/lock` | Ends the local session and requires a fresh sign-in. **Sign out** also requests Entra sign-out |
+| Status | `/status` | Signed-in comparison of effective idle and maximum session limits with 15 and 720 minutes |
 | Home | `/` | When things expire, Defender alerts, the security controls, the vaults to check first, and pinned and recently opened items |
 | Vaults | `/vaults` | Every vault the person can see, with its environment |
 | Environments | `/environments`, `/environments.csv` | Cross-environment secret parity matrix, drift notes, missing-secret actions and CSV export (never reads values) |

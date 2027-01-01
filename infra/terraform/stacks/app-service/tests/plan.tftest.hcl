@@ -46,6 +46,46 @@ variables {
 
 run "defaults_plan" {
   command = plan
+  assert {
+    condition     = !contains(keys(local.app_settings), "KEYRING_SESSION_IDLE_MINUTES") && !contains(keys(local.app_settings), "KEYRING_SESSION_MAX_MINUTES")
+    error_message = "Old parameter files must leave both session limits unset."
+  }
+}
+
+run "new_install_session_limits" {
+  command = plan
+  variables {
+    session_idle_minutes = 15
+    session_max_minutes  = 720
+  }
+  assert {
+    condition     = local.app_settings["KEYRING_SESSION_IDLE_MINUTES"] == "15" && local.app_settings["KEYRING_SESSION_MAX_MINUTES"] == "720"
+    error_message = "Both session limits must reach Keyring."
+  }
+}
+
+run "idle_cannot_exceed_the_default_maximum" {
+  command = plan
+  variables {
+    session_idle_minutes = 721
+  }
+  expect_failures = [var.session_idle_minutes]
+}
+
+run "session_idle_must_be_whole_minutes" {
+  command = plan
+  variables {
+    session_idle_minutes = 1.5
+  }
+  expect_failures = [var.session_idle_minutes]
+}
+
+run "session_maximum_cannot_exceed_a_week" {
+  command = plan
+  variables {
+    session_max_minutes = 10081
+  }
+  expect_failures = [var.session_max_minutes]
 }
 
 run "audit_required_needs_a_workspace" {

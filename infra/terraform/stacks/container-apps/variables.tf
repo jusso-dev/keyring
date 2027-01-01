@@ -190,6 +190,33 @@ variable "trusted_proxy_hops" {
   }
 }
 
+variable "session_idle_minutes" {
+  type        = number
+  default     = null
+  description = "Minutes of inactivity before sign-out. Omit to keep 60 minutes on upgrade."
+
+  validation {
+    condition     = var.session_idle_minutes == null ? true : var.session_idle_minutes >= 1 && var.session_idle_minutes <= 10080 && floor(var.session_idle_minutes) == var.session_idle_minutes
+    error_message = "session_idle_minutes must be a whole number from 1 to 10080."
+  }
+
+  validation {
+    condition     = coalesce(var.session_idle_minutes, 1) <= coalesce(var.session_max_minutes, 720)
+    error_message = "session_idle_minutes must not exceed session_max_minutes."
+  }
+}
+
+variable "session_max_minutes" {
+  type        = number
+  default     = null
+  description = "Maximum session lifetime in minutes, even with activity. Omit to keep 720 minutes on upgrade."
+
+  validation {
+    condition     = var.session_max_minutes == null ? true : var.session_max_minutes >= 1 && var.session_max_minutes <= 10080 && floor(var.session_max_minutes) == var.session_max_minutes
+    error_message = "session_max_minutes must be a whole number from 1 to 10080."
+  }
+}
+
 variable "step_up_auth_context" {
   type        = string
   default     = ""

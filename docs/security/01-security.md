@@ -22,7 +22,7 @@ Out of scope: Microsoft's underlying platform controls (Entra ID, Azure Key Vaul
 
 | Boundary | From | To | Authentication | Authorisation |
 |---|---|---|---|---|
-| B1 | Browser | Keyring | Random 256-bit session ID in `HttpOnly`, `SameSite=Lax`, `__Host-` (HTTPS) cookie; OIDC Auth Code + PKCE (S256) + state + nonce | Session validity (1 hour idle, 12 hours absolute); CSRF token and Origin check on every non-GET. The token is bound to a vault wherever the page is about one; Set across environments, which names every vault it writes to, takes this session's token for any |
+| B1 | Browser | Keyring | Random 256-bit session ID in `HttpOnly`, `SameSite=Lax`, `__Host-` (HTTPS) cookie; OIDC Auth Code + PKCE (S256) + state + nonce | Session validity ([idle and absolute limits](../deploy.md#session-limits)); CSRF token and Origin check on every non-GET. The token is bound to a vault wherever the page is about one; Set across environments, which names every vault it writes to, takes this session's token for any |
 | B2 | Keyring | Entra ID token endpoint | Federated managed identity assertion (`api://AzureADTokenExchange`) or client secret | Delegated-only app registration; OBO exchange requires a live user token |
 | B3 | Keyring | Azure Key Vault (`*.vault.azure.net`) | User's OBO token for `https://vault.azure.net` | Azure RBAC or Key Vault access policies on the vault or item |
 | B4 | Keyring | Azure Resource Manager & Resource Graph | User's OBO token for `https://management.azure.com` | User's Azure Reader / PIM / Role Assignment permissions; Security Reader (or Reader) for Defender for Key Vault plans and alerts in `securityresources`, which Keyring reads and never changes. Alert text is untrusted: cleaned, escaped and formula-guarded, with only Azure portal links kept |
@@ -107,7 +107,7 @@ The highest-impact threats and residual risks for security reviewers are summari
 | ID | Category | Threat | Primary controls | Residual risk |
 |---|---|---|---|---|
 | T1 | Elevation | Keyring used to reach vaults a person cannot access | C1 and C2 use the person's delegated token for user vault operations. Check service identities for direct and inherited access | Unintended grants can give a service identity separate access |
-| T2 | Spoofing | Stolen session cookie | C4, C10 (`HttpOnly`, `__Host-`, 1 h idle / 12 h max, step-up max age) | Valid until idle/max timeout or sign-out; set `KEYRING_STEP_UP_MAX_AGE` |
+| T2 | Spoofing | Stolen session cookie | C4, C10 (`HttpOnly`, `__Host-`, idle and absolute limits, step-up max age) | Valid until idle/max timeout or sign-out; set `KEYRING_STEP_UP_MAX_AGE` |
 | T3 | Elevation | Managed identity abused as an app-only client | C2 (delegated-only app registration) | Holds while no application permissions are added to the registration. Without the federated credential, a stolen identity token can read the client secret from Keyring's config vault |
 | T12 | Info disclosure | Secret values or tokens written to logs | C8 (`Secret` redaction, zeroise, TRACE log tests) | Copies inside upstream HTTP/OIDC crates are not zeroised |
 | T28 | Info disclosure | Bypassing Keyring UI controls via Azure CLI or portal | C23, C10, C11, C16 | Keyring controls apply only to Keyring; enforce Conditional Access on Key Vault for all paths |

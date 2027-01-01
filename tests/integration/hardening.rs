@@ -57,6 +57,7 @@ const MUTATING: &[&str] = &[
     "/v/kv-test/my-access/request",
     "/generator",
     "/auth/sign-out",
+    "/auth/lock",
 ];
 
 pub(crate) async fn seeded() -> support::World {

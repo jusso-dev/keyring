@@ -10,7 +10,7 @@ use serde::Deserialize;
 use crate::AppState;
 use crate::auth::entra::EntraAdvice;
 use crate::auth::oidc::{PendingLogin, SignInError, StepUpAsk};
-use crate::auth::session::{ABSOLUTE_TIMEOUT, IDLE_TIMEOUT, challenge_tag};
+use crate::auth::session::challenge_tag;
 use crate::auth::{CurrentSession, LOGIN_COOKIE, SESSION_COOKIE, cookies, crypto, return_to};
 use crate::routes::assets::render;
 use crate::routes::error::{PageError, Problem};
@@ -35,10 +35,10 @@ struct SignInPage {
     expired: bool,
     /// Signed out before a form was saved.
     unsaved: bool,
-    /// Minutes without a request before Keyring signs someone out.
+    locked: bool,
+    /// Minutes without user activity.
     idle_minutes: u64,
-    /// Hours after sign-in before Keyring signs someone out regardless.
-    absolute_hours: u64,
+    maximum_minutes: u64,
 }
 
 #[derive(Template)]
@@ -82,7 +82,7 @@ pub(super) const REASON_EXPIRED: &str = "expired";
 /// Signed out, and the form being posted was not saved.
 pub(super) const REASON_UNSAVED: &str = "unsaved";
 
-pub(super) async fn sign_in(Query(q): Query<AuthQuery>) -> Response {
+pub(super) async fn sign_in(State(state): State<AppState>, Query(q): Query<AuthQuery>) -> Response {
     let return_to = return_to::sanitise(q.return_to.as_deref());
     let unsaved = q.reason.as_deref() == Some(REASON_UNSAVED);
     let mut start_url = format!("/auth/start?return_to={}", return_to::encode(&return_to));
@@ -95,8 +95,9 @@ pub(super) async fn sign_in(Query(q): Query<AuthQuery>) -> Response {
         start_url,
         expired: unsaved || q.reason.as_deref() == Some(REASON_EXPIRED),
         unsaved,
-        idle_minutes: IDLE_TIMEOUT.as_secs() / 60,
-        absolute_hours: ABSOLUTE_TIMEOUT.as_secs() / 3600,
+        locked: q.reason.as_deref() == Some("locked"),
+        idle_minutes: state.config.session_idle.as_secs() / 60,
+        maximum_minutes: state.config.session_max.as_secs() / 60,
     };
     render(&page).into_response()
 }
@@ -132,8 +133,11 @@ pub(super) async fn start(
     // From this browser's current session, if any: a claims challenge from
     // Entra, and whether an exchange was refused for want of MFA. Both are
     // set by the token broker, never from the request.
-    let current = cookies::get(&headers, &state.cookies.name(SESSION_COOKIE))
-        .and_then(|id| state.sessions.get(id));
+    let cookie = cookies::get(&headers, &state.cookies.name(SESSION_COOKIE));
+    let current = cookie.and_then(|id| state.sessions.get(id));
+    // The lock marker and expired IDs never authorize a request. Ask Entra
+    // to authenticate again even if someone opened /auth/start directly.
+    let fresh = cookie.is_some() && current.is_none();
     // One record, read once, so the challenge and the MFA ask always come
     // from the same refusal.
     let recovery = current
@@ -179,7 +183,7 @@ pub(super) async fn start(
     };
     match state
         .oidc
-        .begin_with(return_to.clone(), unsaved, claims, step_up, mfa)
+        .begin_with(return_to.clone(), unsaved, claims, step_up, mfa, fresh)
         .await
     {
         Ok((url, mut pending)) => {
@@ -352,6 +356,7 @@ pub(super) struct SignOutForm {
 pub(super) async fn sign_out(
     State(state): State<AppState>,
     headers: HeaderMap,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     Form(form): Form<SignOutForm>,
 ) -> Response {
     let session_name = state.cookies.name(SESSION_COOKIE);
@@ -371,6 +376,18 @@ pub(super) async fn sign_out(
         None => crate::audit::end(crate::audit::Outcome::Failed, "no_session"),
     }
     state.sessions.remove(id);
+    if uri.path() == "/auth/lock" {
+        let mut res = Redirect::to("/auth/sign-in?reason=locked").into_response();
+        // Replace the ID with a non-credential marker and discard any
+        // outstanding sign-in, including an unfinished step-up.
+        state
+            .cookies
+            .append_set(res.headers_mut(), &session_name, "locked", None);
+        state
+            .cookies
+            .append_clear(res.headers_mut(), &state.cookies.name(LOGIN_COOKIE));
+        return res;
+    }
     let target = state
         .oidc
         .end_session_url()
@@ -378,14 +395,51 @@ pub(super) async fn sign_out(
         .unwrap_or_else(|| "/auth/signed-out".to_owned());
     let mut res = Redirect::to(&target).into_response();
     state.cookies.append_clear(res.headers_mut(), &session_name);
+    state
+        .cookies
+        .append_clear(res.headers_mut(), &state.cookies.name(LOGIN_COOKIE));
     res
 }
 
-/// Keep the session alive. The idle-warning script calls this when the
-/// person chooses to stay signed in. Behind the session guard, which marks
-/// the session as used.
-pub(super) async fn keepalive(_session: CurrentSession) -> Response {
+/// A cross-tab sign-out check is passive. Only an explicit activity
+/// signal from a page of this session can renew the idle deadline.
+pub(super) async fn keepalive(
+    session: CurrentSession,
+    headers: HeaderMap,
+    method: axum::http::Method,
+) -> Response {
+    let activity = headers.get("x-keyring-activity");
+    // Check the original tab's proof even if another session has already
+    // replaced the shared cookie before the sign-out check arrives.
+    if let Some(proof) = activity.or_else(|| headers.get("x-keyring-check")) {
+        if !proof
+            .to_str()
+            .is_ok_and(|token| session.0.csrf_matches_any(token))
+        {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        if method == axum::http::Method::GET && activity.is_some() {
+            session.0.record_activity();
+        }
+    }
     StatusCode::NO_CONTENT.into_response()
+}
+
+#[derive(Template)]
+#[template(path = "auth/status.html")]
+struct StatusPage {
+    shell: Shell,
+    idle: u64,
+    maximum: u64,
+}
+
+pub(super) async fn status(State(state): State<AppState>, shell: Shell) -> Response {
+    render(&StatusPage {
+        shell,
+        idle: state.config.session_idle.as_secs() / 60,
+        maximum: state.config.session_max.as_secs() / 60,
+    })
+    .into_response()
 }
 
 pub(super) async fn signed_out() -> Response {

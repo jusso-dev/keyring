@@ -422,7 +422,7 @@ impl Oidc {
         unsaved: bool,
         claims: Option<String>,
     ) -> Result<(String, PendingLogin), SignInError> {
-        self.begin_with(return_to, unsaved, claims, None, false)
+        self.begin_with(return_to, unsaved, claims, None, false, false)
             .await
     }
 
@@ -430,7 +430,8 @@ impl Oidc {
     /// age in it, Entra is asked for a fresh sign-in (`prompt=login` and
     /// `max_age`). With `mfa` set, Entra is asked for a fresh sign-in
     /// (`prompt=login`) so it can't reuse a password-only session; the
-    /// caller passes the MFA claims request in `claims`.
+    /// caller passes the MFA claims request in `claims`. A locked or
+    /// expired session (`fresh`) requests login without an MFA challenge.
     pub async fn begin_with(
         &self,
         return_to: String,
@@ -438,6 +439,7 @@ impl Oidc {
         claims: Option<String>,
         step_up: Option<StepUpAsk>,
         mfa: bool,
+        fresh: bool,
     ) -> Result<(String, PendingLogin), SignInError> {
         let metadata = self.metadata().await?;
         let state = random_token(32);
@@ -466,7 +468,7 @@ impl Oidc {
             if let Some(max_age) = max_age {
                 q.append_pair("prompt", "login")
                     .append_pair("max_age", &max_age.as_secs().to_string());
-            } else if mfa {
+            } else if mfa || fresh {
                 q.append_pair("prompt", "login");
             }
         }

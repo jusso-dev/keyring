@@ -11,3 +11,7 @@ ssh_public_key              = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyRe
 security_type               = "TrustedLaunch" # or "ConfidentialVM", with a DC or EC size and your own image (see infra/vm/README.md)
 vm_size                     = "Standard_D2as_v5"
 use_federated_credential    = true
+
+# New installs. Omit both on upgrade to keep 60 idle minutes and a 720-minute maximum.
+session_idle_minutes = 15
+session_max_minutes  = 720

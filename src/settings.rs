@@ -4,7 +4,7 @@
 
 /// Every `KEYRING_*` environment variable Keyring reads. A test holds this
 /// to the names in the source.
-pub const NAMES: [&str; 44] = [
+pub const NAMES: [&str; 46] = [
     "KEYRING_ALLOW_PURGE",
     "KEYRING_AUDIT_DCR_ID",
     "KEYRING_AUDIT_INGESTION_ENDPOINT",
@@ -34,6 +34,8 @@ pub const NAMES: [&str; 44] = [
     "KEYRING_REASON_TICKET_PATTERN",
     "KEYRING_REQUIRE_OWNER",
     "KEYRING_REQUIRE_REASON",
+    "KEYRING_SESSION_IDLE_MINUTES",
+    "KEYRING_SESSION_MAX_MINUTES",
     "KEYRING_SHARE_MAX_DAYS",
     "KEYRING_SHARING",
     "KEYRING_STALE_AFTER_DAYS",

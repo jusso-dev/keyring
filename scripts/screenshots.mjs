@@ -86,6 +86,18 @@ const page = await desktop.newPage();
 
 // The walkthrough guides: one picture of the main page of each, where the
 // README's own pictures don't already show it.
+if (guides && process.env.KEYRING_DEMO_COVERAGE === "sessions") {
+  // Run the demo with the new installation settings (15 and 720 minutes).
+  await visit(page, "/status", "01-session-status", 900);
+  await page.getByRole("button", { name: "Lock", exact: true }).click();
+  await page.waitForURL("**/auth/sign-in?reason=locked");
+  await shot(page, "01-locked", 800);
+  await visit(page, "/auth/sign-in", "../screenshots/sign-in", 800);
+  await desktop.close();
+  await browser.close();
+  process.exit(0);
+}
+
 if (guides && process.env.KEYRING_DEMO_COVERAGE === "partial") {
   // Start the demo with the same setting (see tests/screenshots.rs).
   await visit(page, "/expiry", "08-incomplete", 950);

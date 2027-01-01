@@ -100,6 +100,16 @@ param logLevel string = ''
 ])
 param logFormat string = ''
 
+@description('Minutes of inactivity before sign-out. Omit to keep 60 minutes on upgrade. Must not exceed sessionMaxMinutes.')
+@minValue(1)
+@maxValue(10080)
+param sessionIdleMinutes int?
+
+@description('Maximum session lifetime in minutes, even with activity. Omit to keep 720 minutes on upgrade.')
+@minValue(1)
+@maxValue(10080)
+param sessionMaxMinutes int?
+
 @description('Conditional Access authentication context ID (c1 to c99) that a sensitive action needs: showing, copying or sharing a secret, a private key download, a rollback, turning on a PIM role, loosening a reveal limit or a purge. Leave empty to not ask for one (see docs/deploy.md, "Step-up before sensitive actions").')
 param stepUpAuthContext string = ''
 
@@ -225,6 +235,7 @@ param tags object = {}
 // app must be in it and DNS must resolve the private endpoint.
 var privateVaultNeedsVnet = empty(configVaultPrivateEndpointSubnetId) || (!empty(vnetIntegrationSubnetId) && !empty(vaultPrivateDnsZoneId))
 var privateVaultCheck = privateVaultNeedsVnet ? 'ok' : fail('configVaultPrivateEndpointSubnetId needs vnetIntegrationSubnetId and vaultPrivateDnsZoneId too, or the app can\'t reach its own secrets.')
+var sessionCheck = (sessionIdleMinutes ?? 1) <= (sessionMaxMinutes ?? 720) ? 'ok' : fail('sessionIdleMinutes must not exceed sessionMaxMinutes.')
 
 var publicInbound = empty(inboundPrivateEndpointSubnetId)
 // Keyring is never open to the whole internet: private, or trusted ranges only.
@@ -237,7 +248,7 @@ var identityId = resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 
 // The deployment name depends on the checks, so a failed check stops the
 // deployment before anything is created.
 module config '../modules/config-vault.bicep' = {
-  name: '${name}-config${privateVaultCheck == 'ok' && ingressCheck == 'ok' && expiryCheck == 'ok' ? '' : '-invalid'}'
+  name: '${name}-config${sessionCheck == 'ok' && privateVaultCheck == 'ok' && ingressCheck == 'ok' && expiryCheck == 'ok' ? '' : '-invalid'}'
   params: {
     location: location
     vaultName: configVaultName
@@ -434,6 +445,8 @@ resource site 'Microsoft.Web/sites@2024-04-01' = {
         expiryWarnDays == 0 ? [] : [{ name: 'KEYRING_EXPIRY_WARN_DAYS', value: string(expiryWarnDays) }],
         empty(logFormat) ? [] : [{ name: 'KEYRING_LOG_FORMAT', value: logFormat }],
         [{ name: 'KEYRING_TRUSTED_PROXY_HOPS', value: string(trustedProxyHops) }],
+        sessionIdleMinutes == null ? [] : [{ name: 'KEYRING_SESSION_IDLE_MINUTES', value: string(sessionIdleMinutes) }],
+        sessionMaxMinutes == null ? [] : [{ name: 'KEYRING_SESSION_MAX_MINUTES', value: string(sessionMaxMinutes) }],
         empty(stepUpAuthContext) ? [] : [{ name: 'KEYRING_STEP_UP_AUTH_CONTEXT', value: stepUpAuthContext }],
         stepUpMaxAge == 0 ? [] : [{ name: 'KEYRING_STEP_UP_MAX_AGE', value: string(stepUpMaxAge) }],
         empty(requireReason) ? [] : [{ name: 'KEYRING_REQUIRE_REASON', value: requireReason }],

@@ -164,7 +164,7 @@ A vault in another Entra tenant needs its own Keyring: one Keyring signs people 
    az ad group member remove --group <group object id> --member-id <object id>
    ```
 
-3. Leaver: remove them from every Keyring vault group, and remove any direct assignment. Run this in each subscription (`az account set -s <subscription>`), and look at every line: a role on a resource group or subscription reaches the vaults in it.
+3. For a leaver, first block sign-in and revoke sessions as described in [Closing access for a leaver](#closing-access-for-a-leaver). Remove them from every vault group, and remove any direct assignment. Run this in each subscription (`az account set -s <subscription>`), and look at every line: a role on a resource group or subscription reaches the vaults in it.
 
    ```sh
    az role assignment list --all --assignee <object id> \
@@ -174,12 +174,37 @@ A vault in another Entra tenant needs its own Keyring: one Keyring signs people 
 
 4. Remove PIM eligible assignments for them in PIM (**Azure resources**, the vault or resource group, **Assignments**).
 
-5. For a leaver, have a User Administrator revoke their sign-in sessions in Entra ID (`az rest --method POST --uri https://graph.microsoft.com/v1.0/users/<object id>/revokeSignInSessions`). A direct role you removed stops working at Key Vault within a few minutes. A group you removed them from can go on counting for up to about an hour, until the token they have now runs out, in Keyring or any other tool. A Keyring session ends after an hour without activity, or 12 hours after sign-in. To end theirs now, restart Keyring: there is no way to end one session alone, so everyone signs in again.
+5. Complete the checks below. For a mover, team change, credential reset or role reduction, use the same containment steps if access must end immediately. Leave the approved new access in place.
 
 **Verification.**
 
 - Open **Access** on each vault in Keyring: it lists the group. Check the group's members in Entra ID. A person is listed only for a role given to them directly.
 - For a leaver, run **Activity by one person** on **Audit** for the last 31 days and keep the CSV with the leaver record.
+
+### Closing access for a leaver
+
+Use the person's Entra object ID and tenant, including any guest identities. Record the UTC start time and assign an owner for each action. Keyring has no SCIM feed, SAML sign-in, local password or directory change listener. Disabling a user or changing their role does **not** terminate an existing Keyring session.
+
+1. **Identity administrator.** Block sign-in in Entra and in the source directory if synchronised. Revoke sign-in sessions in Entra. Confirm both actions succeeded in the correct tenant. Follow Microsoft's [access revocation procedure](https://learn.microsoft.com/en-us/entra/identity/users/users-revoke-access). An existing application session or already issued access token can still work.
+2. **Service operator.** For immediate containment, restrict ingress to responders while the identity and vault administrators work. Include private routes, old revisions and every replica. Check in-flight writes, then stop or replace **every** old process. This ends everyone's local sessions and discards pending work. A rolling restart can leave a sticky client on a live copy. Confirm no old process serves requests. Check interrupted writes before retrying them. A restart alone does not prevent a new sign-in.
+3. **Access administrator.** Complete steps 3 and 4 above. Include nested groups, inherited grants, active and eligible PIM roles, item-level shares and vault access policies where used. Remove the app assignment where applicable. Check other subscriptions and tools that can reach the vault directly. Disable or replace credentials the person controlled, including automation credentials. Reassign ownership and notification duties.
+4. **Vault owner.** Review Keyring, Entra and Key Vault logs for recent access, downloads, grants and pending changes. A gap in logging leaves access unknown. Rotate exposed secrets and replace affected keys or certificates under the service's recovery plan. Verify consumers switched before retiring the old credential.
+5. **Incident lead.** Record each completion time, affected replicas, evidence of blocked sign-in, effective assignments and remaining exceptions. Check a pre-change test session on every route into the service using an authorised test account. A protected page must require sign-in and a stale form must make no change. Verify a fresh sign-in is refused for the disabled test identity. Never collect the leaver's cookies or password. Restore ingress only after these checks pass. Monitor for successful access after the cut-off and investigate any unexplained result.
+
+| Access path | How long it can remain usable | Evidence of closure |
+| --- | --- | --- |
+| Browser session and server token cache | Until the earlier session deadline shown on **Status**, or until that process ends. With the new examples the maximum is 12 hours from sign-in, even if active. A new sign-in starts a new clock. | All old processes stopped, old session refused on GET and POST, new sign-in blocked |
+| Directory, Azure roles and tokens in other tools | Keyring cannot bound propagation or the lifetime of an independently issued token. Track expiry and verify denial at the resource. Local list and permission hints can remain for 60 seconds and five minutes respectively in a running session. | Check assignments and actual resource denial, including direct and inherited access. A missing row in a cached list is insufficient. |
+| Open requests and links | Keyring has no persistent user socket or anonymous display link. A link back requires a live session. An accepted operation may finish, including work already sent to Azure. | Drain or stop the old processes, confirm the resulting resource state and reconcile audit records. |
+| Already displayed, copied or downloaded data | No guaranteed recall time. An offline browser can retain a page. | Recover devices under agency policy, rotate credentials and verify the old credentials are retired. |
+
+**Local drill, 1 January 2027.** Run `cargo test --locked --test integration -- leaver_ --nocapture --test-threads=1`. In one run, the Entra stand-in refused new grants while both existing sessions still answered. Starting from replacement of the in-memory router, both old cookies were refused on GET and POST by 3.55 ms and the fresh sign-in was refused by 5.35 ms. Separately, once the Key Vault stand-in returned a role denial, the next reveal returned 403 without the value in 6.81 ms while the session could still open **Status**. These are local request timings. They exclude the time to detect a departure, deploy a restart, propagate directory or role changes and expire independent tokens. Measure those separately during the agency's exercise.
+
+### Password lockout and emergency access
+
+**Agency's task.** Configure and test failed sign-in limits, recovery, alerts and any administrator-imposed blocks in Entra. Keyring receives the sign-in result and has no password counter or local unlock command. Its **Lock** button ends a browser session only.
+
+Assign a named emergency identity and custodians under agency policy. Keep it out of routine use. Configure detection and alerts to the other administrators in Entra and the monitoring system. Verify they fire in an exercise. Keyring records an ordinary sign-in and the actions it audits, without a dedicated emergency-account flag or alert. After use, review the logs, revoke sessions, rotate the credentials, restore the emergency controls and retest.
 
 ---
 

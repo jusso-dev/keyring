@@ -48,7 +48,7 @@ Most problems show a plain message in Keyring that says what's wrong and who to 
 | "Please sign in again" while using Keyring | Your organisation wants a fresh sign-in, for example for MFA or a conditional access policy. Sign in again |
 | "Sign-in expired" straight after signing in | Sign-in took over 10 minutes, was started in another tab, or the browser blocked cookies |
 | Signed out after a restart or deployment | Expected. Sessions are only in memory |
-| Signed out after a break | A session ends after one hour without a request, or 12 hours after sign-in. With JavaScript on, the page warns a few minutes before the hour is up |
+| Signed out after a break | Check **Status** for both limits. New installation examples set 15 minutes idle and 12 hours total. Background checks do not count. Save before the total limit, even if you chose **Stay signed in** |
 | Signed out at random with more than one copy running | Turn on sticky sessions (session affinity). Container Apps does this for `replicas` over 1 |
 
 ## Vaults and access
@@ -67,7 +67,7 @@ Most problems show a plain message in Keyring that says what's wrong and who to 
 | Expiry dashboard or search lists vaults it couldn't read | Each one says why. Usually a missing role or a private vault. "Took too long to answer" means the vault took over 20 seconds, and "Not read in time" that the page reached its one minute limit; pick that vault on its own to see it |
 | Search or the expiry dashboard doesn't show a change made outside Keyring | Each vault's list is kept for a minute in your session. Wait a minute and search again. Changes made in Keyring show straight away |
 | "The page was out of date" after sending a form | You signed in again after you opened it, usually in another tab. Nothing was changed. Go back, refresh the page and try again |
-| "You were signed out before that was saved, so nothing changed" | The session ended (an hour idle, or 12 hours after sign-in) while the form was open. Sign in again and enter it again |
+| "You were signed out before that was saved, so nothing changed" | The session ended (idle or total limit) while the form was open. Sign in again and enter it again |
 
 ## Certificates and keys
 

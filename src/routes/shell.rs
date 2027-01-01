@@ -5,7 +5,6 @@ use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 
 use crate::auth::CurrentSession;
-use crate::auth::session::IDLE_TIMEOUT;
 use crate::notify::NotifyType;
 use crate::routes::flash::Flash;
 
@@ -83,6 +82,9 @@ impl Section {
 
 #[derive(Clone)]
 pub struct ShellUser {
+    pub idle: u64,
+    pub remaining: u64,
+    pub lifetime: u64,
     pub name: String,
     /// Form token, bound to the vault chosen when the page was rendered.
     pub csrf: String,
@@ -149,8 +151,12 @@ impl Shell {
 
     pub fn for_session(session: &CurrentSession) -> Self {
         let vault = session.0.selected_vault();
+        let (idle, remaining, lifetime) = session.0.browser_times();
         Self {
             user: Some(ShellUser {
+                idle,
+                remaining,
+                lifetime,
                 name: session.0.user.name.clone(),
                 csrf: session.0.csrf_for(vault.as_deref()),
             }),
@@ -272,16 +278,6 @@ impl Shell {
             r.path = path;
         }
         self
-    }
-
-    /// Seconds without a request before sign-out, for the idle warning
-    /// script. Empty when signed out.
-    pub fn idle_seconds(&self) -> String {
-        if self.user.is_some() {
-            IDLE_TIMEOUT.as_secs().to_string()
-        } else {
-            String::new()
-        }
     }
 }
 

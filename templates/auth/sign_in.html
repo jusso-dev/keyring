@@ -5,18 +5,20 @@
 <div class="auth-stage">
   <div class="panel narrow auth-card">
     <h1>Sign in to Keyring</h1>
-    {% if expired %}
-    {#- Signed out by time, not by the button: static/pins.js clears the
+    {% if expired || locked %}
+    {#- After expiry or a local lock: static/pins.js clears the
         pinned and recent lists here too. #}
     <div hidden data-pins-signed-out></div>
     {% endif %}
-    {% if unsaved %}
+    {% if locked %}
+    <p class="notice">Keyring is locked. Sign in again to start a new session.</p>
+    {% else if unsaved %}
     <p class="notice notice-warn">You were signed out before that was saved, so nothing changed. Sign in again, then enter it again.</p>
     {% else if expired %}
     <p class="notice notice-warn">Your session has ended. Sign in again to carry on.</p>
     {% endif %}
     <p>Use your work account. Keyring acts as you, so you'll see the vaults and secrets you already have access to.</p>
-    <p>Keyring signs you out after {{ idle_minutes }} minutes without activity, and after {{ absolute_hours }} hours in any case. A restart of Keyring signs everyone out too.</p>
+    <p>Keyring signs you out after {{ idle_minutes }} minute{% if idle_minutes != 1 %}s{% endif %} without activity, and after {{ maximum_minutes }} minute{% if maximum_minutes != 1 %}s{% endif %} in total. A restart of Keyring signs everyone out too.</p>
     <p class="auth-cta"><a class="button auth-submit" href="{{ start_url }}">Sign in with Microsoft</a></p>
   </div>
 </div>

@@ -74,6 +74,7 @@ BAD_RANGES = [
 
 # What breaks a rule, and the start of what the rule then says.
 SHARED: list[tuple[Params, str]] = [
+    ({"sessionIdleMinutes": 721}, "sessionIdleMinutes must not exceed"),
     ({"name": "kr"}, "is too short to assign"),
     ({"name": "keyring-for-everyone"}, "is too long to assign"),
     ({"auditRequired": True}, "auditRequired needs"),

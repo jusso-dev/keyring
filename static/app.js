@@ -259,7 +259,15 @@
       return;
     }
     var lead = Math.min(300, Math.floor(limit / 5));
+    var proof = body.getAttribute("data-activity");
+    var start = Date.now();
+    var remaining = parseInt(body.getAttribute("data-remaining"), 10);
+    var lifetime = parseInt(body.getAttribute("data-lifetime"), 10);
+    var maximum = Number.isFinite(lifetime) ? start + lifetime * 1000 : Infinity;
     var deadline = 0;
+    var timer;
+    var warning;
+    var lastSent = -Infinity;
     var state = "";
     var late = 0; // When it was first seen to be over.
     function make(tag, attrs, inside) {
@@ -286,7 +294,12 @@
     main.insertBefore(done, main.firstChild);
     main.insertBefore(region, done);
     function reset(at) {
-      deadline = at + limit * 1000;
+      deadline = Math.min(maximum, at + limit * 1000);
+      clearTimeout(warning);
+      warning = setTimeout(check, Math.max(0, deadline - lead * 1000 - Date.now()));
+      clearTimeout(timer);
+      timer = setTimeout(check, Math.max(0, deadline - Date.now()));
+      body.hidden = false;
       state = "";
       late = 0;
       leaveButton();
@@ -295,21 +308,22 @@
       text.textContent = "";
       done.textContent = "";
     }
-    // A page loaded in any tab keeps the session going. Each says when, and for
-    // which one: a tab signed out stays so when another signs in anew. One that
-    // was asleep is told late: count from then.
+    // Share only activity acknowledged by the server, with its original
+    // timestamp. A passive page load can have very little time left.
     var mine = body.getAttribute("data-session");
     var tabs = window.BroadcastChannel ? new window.BroadcastChannel("keyring-idle") : null;
-    function used() {
-      reset(Date.now());
-      if (tabs) tabs.postMessage({ at: Date.now(), session: mine });
+    function used(at) {
+      reset(at);
+      if (tabs) tabs.postMessage({ at: at, session: mine });
     }
     // Signed out in another tab: what is on this page, typed or shown, goes
     // too. Keyring says whether it is so, which can take it a while.
     function ended(waits) {
-      if (!waits.length || staying) return;
+      if (!waits.length || staying || state === "out") return;
       setTimeout(function () {
-        window.fetch("/auth/keepalive", { credentials: "same-origin", cache: "no-store" }).then(function (res) {
+        window.fetch("/auth/keepalive", {
+          credentials: "same-origin", cache: "no-store", headers: { "X-Keyring-Check": proof }
+        }).then(function (res) {
           if (!res.redirected && res.status !== 401) return ended(waits.slice(1));
           if (!document.querySelector("[data-reveal]")) return window.location.replace("/auth/signed-out");
           // Only this page can clear what was copied from it, and browsers let
@@ -320,24 +334,24 @@
         }, function () { ended(waits.slice(1)); });
       }, waits[0]);
     }
+    var signingOut = false;
     document.addEventListener("submit", function (e) {
-      if (tabs && e.target.hasAttribute("data-signs-out")) tabs.postMessage({ out: true });
+      if (!e.target.hasAttribute("data-signs-out")) return;
+      // The form owns the next navigation, even if a pending keepalive
+      // returns after the server has already removed this session.
+      signingOut = true;
+      if (tabs) tabs.postMessage({ out: true });
     });
     if (tabs) tabs.onmessage = function (e) {
       if (e.data.out) ended([2000, 4000, 10000, 20000]);
-      else if (e.data.at + limit * 1000 > deadline && (state !== "out" || e.data.session === mine)) {
+      else if (state !== "out" && e.data.session === mine &&
+               Math.min(maximum, e.data.at + limit * 1000) > deadline) {
         reset(e.data.at);
         check();
       }
     };
-    // A download leaves its page open, and keeps the session going all the same.
-    function asked(e) {
-      var ours = e.type === "submit" || (e.target.closest && e.target.closest("a[href^='/']:not([href*='#'])"));
-      if (ours && state !== "out") setTimeout(used, 2000);
-    }
-    document.addEventListener("click", asked);
-    document.addEventListener("submit", asked);
     function signedOut(why) {
+      if (state === "out") return;
       document.dispatchEvent(new window.Event("keyring-signed-out")); // static/pins.js forgets its names.
       if (document.activeElement === stay) text.focus();
       state = "out";
@@ -345,43 +359,68 @@
       box.hidden = false;
       say(text, (why || "You have been signed out because nothing happened for a while.") +
         " Reload the page to sign in again.");
+      if (!staying) {
+        body.hidden = true;
+        window.location.replace("/auth/sign-in?reason=expired");
+      }
     }
     function check() {
       var left = deadline - Date.now();
       if (left <= 0 && state !== "out") {
         // A tab that was asleep hears a moment later that another one kept the
         // session going.
+        body.hidden = true;
         if (!late) setTimeout(check, 1000);
         else if (Date.now() - late >= 1000) signedOut();
         late = late || Date.now();
       } else if (left > 0 && left <= lead * 1000 && state === "") {
         state = "warned";
-        stay.hidden = false;
+        stay.hidden = deadline === maximum;
         box.hidden = false;
         // The time and not how long is left, which this wouldn't keep up with.
         var at = new Date(deadline).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-        say(text, "You will be signed out at " + at +
-          " because nothing has happened. Choose Stay signed in to keep working.");
+        say(text, "You will be signed out at " + at + (stay.hidden
+          ? " because your session is reaching its time limit. Save your work now."
+          : " because nothing has happened. Choose Stay signed in to keep working."));
       }
     }
 
-    var failed = function () { say(text, "Couldn't reach Keyring. Choose Stay signed in to try again."); };
-    stay.addEventListener("click", function () {
-      window.fetch("/auth/keepalive", { credentials: "same-origin", cache: "no-store" })
-        .then(function (res) {
-          // An ended session is redirected to the sign-in page instead.
-          if (res.status === 204) {
-            used();
-            say(done, "You're still signed in.");
-          } else if (res.redirected || res.status === 401) {
-            signedOut();
-          } else {
-            failed();
-          }
-        }, failed);
+    function activity(explicit) {
+      var at = Date.now();
+      if (!proof || state === "out" || at >= deadline || deadline === maximum) return;
+      if (!explicit && at - lastSent < Math.min(30000, limit * 100)) return;
+      lastSent = at;
+      function failed() {
+        if (explicit) say(text, "Couldn't reach Keyring. Choose Stay signed in to try again.");
+      }
+      window.fetch("/auth/keepalive", {
+        credentials: "same-origin", cache: "no-store", headers: { "X-Keyring-Activity": proof }
+      }).then(function (res) {
+        if (signingOut || state === "out") return;
+        if (res.status === 204) {
+          if (at + limit * 1000 > deadline) used(at);
+          if (explicit) say(done, "You're still signed in.");
+        } else if (res.redirected || res.status === 401) {
+          signedOut();
+        } else {
+          failed();
+        }
+      }, failed);
+    }
+    stay.addEventListener("click", function () { activity(true); });
+    ["keydown", "input", "pointerdown", "wheel", "click", "submit"].forEach(function (type) {
+      document.addEventListener(type, function (e) {
+        if (!e.isTrusted || document.visibilityState !== "visible" || e.target === stay) return;
+        if (signingOut || (e.target.form && e.target.form.hasAttribute("data-signs-out"))) return;
+        if (type === "click" && !(e.target.closest && e.target.closest("a[href^='/']:not([href*='#'])"))) return;
+        activity(false);
+      }, { passive: true });
     });
 
-    used();
+    used(start + (Number.isFinite(remaining) ? remaining - limit : 0) * 1000);
+    check();
+    // A suspended browser may resume with its timers behind the wall clock.
+    window.addEventListener("pageshow", check);
     setInterval(check, 15000);
     document.addEventListener("visibilitychange", check);
   }

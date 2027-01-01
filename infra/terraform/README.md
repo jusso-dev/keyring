@@ -47,6 +47,17 @@ terraform apply
 
 Two defaults differ from the Bicep templates for App Service and Container Apps: `use_federated_credential` is `true`, so there is no client secret unless you turn it off, and `log_format` is `json`.
 
+## Session limits
+
+For App Service, Container Apps and VMs, the deployment administrator sets both limits for everyone. Users cannot change them. Use whole minutes from 1 to 10080 for each. The idle limit can equal the maximum but cannot exceed it. If only a maximum below 60 minutes is set, Keyring also uses it for the idle limit.
+
+| Sign out after | Terraform | Bicep | Keyring environment | New examples | When omitted |
+| --- | --- | --- | --- | --- | --- |
+| Inactivity | `session_idle_minutes` | `sessionIdleMinutes` | `KEYRING_SESSION_IDLE_MINUTES` | 15 | 60 |
+| Time since sign-in, even with activity | `session_max_minutes` | `sessionMaxMinutes` | `KEYRING_SESSION_MAX_MINUTES` | 720 | 720 |
+
+For a new installation, copy the example parameter file. On upgrade, keep your existing file. Each omitted parameter leaves its environment variable unset, so an older file keeps the 60-minute idle limit and 720-minute maximum. To adopt the shorter idle limit, set it to 15. On a VM, [changing these settings replaces the VM](../vm/README.md#changing-a-setting-or-the-image).
+
 ## Things that replace a resource
 
 - **Container Apps with a subnet:** the environment has a `Consumption` workload profile, as the Bicep template's does, so its subnet is a /27 or larger delegated to `Microsoft.App/environments`. Azure can't add a profile to an environment made without one: an environment made by an earlier version of this stack, in an undelegated /23, is replaced, along with its address. Its subnet can't be delegated while it is in use, so make a new, empty one, delegate that, and set `infrastructure_subnet_id` to it. Check `terraform plan` first. Without a subnet the stack declares no profile, as before.

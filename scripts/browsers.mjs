@@ -203,17 +203,37 @@ const checks = {
     const form = await context.newPage();
     form.setDefaultTimeout(10_000);
     await form.goto(`${base}${secret}/edit`);
+    // Start editing while signed in. Typing after sign-out would itself
+    // tell this tab the session had ended, before the form could be sent.
+    await form.locator("#owner").fill("nobody@example.com");
     await page.getByRole("button", { name: "Sign out" }).click();
     await page.waitForURL(`${base}/auth/signed-out`);
     await page.goBack().catch((e) => /NOT_CACHED/.test(e.message) || Promise.reject(e));
     assert.ok(!(await readable(page)).includes("Show value"), "Back after signing out shows no secret's page");
-    await form.locator("#owner").fill("nobody@example.com");
     await form.getByRole("button", { name: "Save changes" }).click();
     await form.getByText("You were signed out before that was saved").waitFor();
     await signIn(form);
     await form.waitForURL(`${base}${secret}/edit`);
     await form.getByText("You were signed out before that was saved. Nothing changed.").waitFor();
     assert.notEqual(await form.locator("#owner").inputValue(), "nobody@example.com");
+  },
+
+  async "locking ends a session in every tab and asks for a fresh sign-in"(page) {
+    const context = page.context();
+    // Use a session of our own. Other checks still need the demo session.
+    await context.clearCookies();
+    await page.goto(base + "/status");
+    await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+    await page.getByRole("button", { name: "alex@example.com" }).click();
+    await page.waitForURL(base + "/status");
+    const other = await context.newPage();
+    await other.goto(base + secret);
+    await page.getByRole("button", { name: "Lock", exact: true }).click();
+    await page.getByText("Keyring is locked.", { exact: false }).waitFor();
+    await other.waitForURL(base + "/auth/signed-out", { timeout: 10000 });
+    await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+    await page.getByRole("button", { name: "alex@example.com" }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("prompt"), "login");
   },
 
   async "somebody idle is warned, can stay, and is told when they are signed out"(page) {
@@ -231,8 +251,9 @@ const checks = {
     await page.getByText("You're still signed in.").waitFor({ state: "attached" });
     assert.equal(await focused(page), "You're still signed in.");
     await page.clock.fastForward((limit + 1) * 1000);
-    await notice.getByText("You have been signed out").waitFor();
-    assert.ok(!(await notice.getByRole("button").isVisible()));
+    await page.waitForURL("**/auth/sign-in?reason=expired");
+    await page.getByText("Your session has ended. Sign in again to carry on.").waitFor();
+    assert.equal(await page.locator(".account").count(), 0);
   },
 
   // Only on a demo that can share: KEYRING_SHARING=true.

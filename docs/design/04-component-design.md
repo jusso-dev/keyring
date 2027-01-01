@@ -28,7 +28,7 @@ One file per area. Every POST route is either wrapped in `audited(Action, handle
 | `share.rs` | With `KEYRING_SHARING=true` only ("not found" otherwise): `GET` and `POST /v/{vault}/secrets/{name}/share` (`share.grant`), `GET` and `POST /v/{vault}/secrets/{name}/share/revoke` (`share.revoke`), the picker's JSON at `/v/{vault}/share/people?q=` (30 searches a minute per session, `no-store`) and My shares at `/v/{vault}/my-access/shares` |
 | `step_up.rs`, `reason.rs`, `audit_gate.rs` | The three gates that run before Azure is called on sensitive actions, sharing and revoking a share included |
 | `origin.rs`, `headers.rs`, `rejection.rs`, `error.rs` | The origin check, security headers, extractor errors, plain-English error pages |
-| `auth.rs` | Sign-in, callback, keep-alive, sign-out, signed out |
+| `auth.rs` | Sign-in, callback, signed-in status (`GET /status`), keep-alive, local lock (`POST /auth/lock`), sign-out, signed out |
 | `hooks.rs` | `POST /hooks/eventgrid` |
 | `health.rs` | `/healthz`, `/healthz/audit`, `/healthz/notify`, no sign-in |
 | `assets.rs` | Static files with content-hash versions, cached a year when current |
@@ -60,7 +60,7 @@ One file per area. Every POST route is either wrapped in `audited(Action, handle
 |---|---|
 | `oidc.rs` | OIDC on `reqwest`: discovery and signing keys cached for an hour, refetched once on an unknown key, last good copy kept on failure |
 | `jwt.rs` | JWT and JWK pieces on `ring`: RS256 only, `kid` required, no `crit`; ID token issuer, audience, `azp`, expiry and nonce checks; the key set Event Grid tokens are checked against |
-| `session.rs` | The in-memory session store: one hour idle, 12 hours absolute, swept every minute; per-session token, list and hint caches |
+| `session.rs` | In-memory sessions with configurable idle and absolute limits, swept every minute. Background refreshes do not extend idle time. Each session caches tokens, lists and hints |
 | `cookies.rs`, `crypto.rs` | Cookie handling, AES-256-GCM sealing with keys derived from `SESSION_SECRET` (HKDF-SHA256), the cookie name bound in |
 | `return_to.rs` | Local return paths only |
 | `entra.rs` | One place that maps Entra error codes to "sign in again", "an admin must consent", Conditional Access blocks or a setting to fix |

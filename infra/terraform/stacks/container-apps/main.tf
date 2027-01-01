@@ -31,6 +31,8 @@ locals {
     var.log_format != "" ? { KEYRING_LOG_FORMAT = var.log_format } : {},
     var.stale_after_days > 0 ? { KEYRING_STALE_AFTER_DAYS = tostring(var.stale_after_days) } : {},
     var.expiry_warn_days > 0 ? { KEYRING_EXPIRY_WARN_DAYS = tostring(var.expiry_warn_days) } : {},
+    var.session_idle_minutes != null ? { KEYRING_SESSION_IDLE_MINUTES = tostring(var.session_idle_minutes) } : {},
+    var.session_max_minutes != null ? { KEYRING_SESSION_MAX_MINUTES = tostring(var.session_max_minutes) } : {},
     var.step_up_auth_context != "" ? { KEYRING_STEP_UP_AUTH_CONTEXT = var.step_up_auth_context } : {},
     var.step_up_max_age > 0 ? { KEYRING_STEP_UP_MAX_AGE = tostring(var.step_up_max_age) } : {},
     var.require_reason != "" ? { KEYRING_REQUIRE_REASON = var.require_reason } : {},

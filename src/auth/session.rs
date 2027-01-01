@@ -14,7 +14,7 @@ use crate::azure::token::TokenCache;
 use crate::lock;
 use crate::secret::Secret;
 
-/// Sign out after this long without a request.
+/// Idle limit for existing installations without an explicit setting.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// How long after a sign-in a service that isn't content with it is taken
 /// never to be: another sign-in would only lead back to it.
@@ -363,8 +363,24 @@ impl Drop for FreshHealthGuard {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Limits {
+    idle: Duration,
+    maximum: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            idle: IDLE_TIMEOUT,
+            maximum: ABSOLUTE_TIMEOUT,
+        }
+    }
+}
+
 /// One signed-in session.
 pub struct Session {
+    limits: Limits,
     browse: Mutex<Option<BrowseCache>>,
     pub user: User,
     /// A keyed hash of the session ID, written on Keyring's audit events so
@@ -941,21 +957,46 @@ impl Session {
         self.wall_seen.fetch_max(wall_now(), Ordering::Relaxed);
     }
 
+    pub(crate) fn record_activity(&self) {
+        self.touch(Instant::now());
+    }
+
+    /// Idle limit, time left and absolute time left. As on the server,
+    /// use the first deadline reached by either clock, including sleep.
+    pub(crate) fn browser_times(&self) -> (u64, u64, u64) {
+        let now = Instant::now();
+        let wall = wall_now();
+        let left = |limit: Duration, start, wall_start| {
+            limit.as_secs().saturating_sub(
+                now.saturating_duration_since(start)
+                    .as_secs()
+                    .max(wall.saturating_sub(wall_start)),
+            )
+        };
+        let maximum = left(self.limits.maximum, self.created, self.wall_created);
+        let idle = left(
+            self.limits.idle,
+            self.last_seen(),
+            self.wall_seen.load(Ordering::Relaxed),
+        );
+        (self.limits.idle.as_secs(), idle.min(maximum), maximum)
+    }
+
     fn earliest_expiry(&self) -> Instant {
-        (self.created + ABSOLUTE_TIMEOUT).min(self.last_seen() + IDLE_TIMEOUT)
+        (self.created + self.limits.maximum).min(self.last_seen() + self.limits.idle)
     }
 
     fn expired_at(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.created) >= ABSOLUTE_TIMEOUT
-            || now.saturating_duration_since(self.last_seen()) >= IDLE_TIMEOUT
+        now.saturating_duration_since(self.created) >= self.limits.maximum
+            || now.saturating_duration_since(self.last_seen()) >= self.limits.idle
             || self.is_over_by_the_wall(wall_now())
     }
 
     /// Whichever clock passes a limit first ends the session.
     fn is_over_by_the_wall(&self, now: u64) -> bool {
         let seen = self.wall_seen.load(Ordering::Relaxed);
-        now.saturating_sub(self.wall_created) >= ABSOLUTE_TIMEOUT.as_secs()
-            || now.saturating_sub(seen) >= IDLE_TIMEOUT.as_secs()
+        now.saturating_sub(self.wall_created) >= self.limits.maximum.as_secs()
+            || now.saturating_sub(seen) >= self.limits.idle.as_secs()
     }
 
     /// Drop a pending upload or import nobody confirmed in time.
@@ -1080,7 +1121,7 @@ struct SessionIndex {
 
 impl SessionIndex {
     fn insert(&mut self, id: String, session: Arc<Session>) {
-        let bound = session.created + IDLE_TIMEOUT;
+        let bound = session.earliest_expiry();
         self.min_expiry_bound = Some(match self.min_expiry_bound {
             Some(prev) => prev.min(bound),
             None => bound,
@@ -1226,6 +1267,7 @@ fn wlock<T>(m: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
 
 /// All live sessions, keyed by the random ID in the session cookie.
 pub struct SessionStore {
+    limits: Limits,
     sessions: RwLock<SessionIndex>,
     /// Keys each session's [`Session::audit_ref`].
     audit_key: ring::hmac::Key,
@@ -1295,6 +1337,7 @@ impl SessionStore {
             .expand(&info, ring::hmac::HMAC_SHA256)
             .expect("valid HKDF length");
         Self {
+            limits: Limits::default(),
             sessions: RwLock::new(SessionIndex::default()),
             audit_key: ring::hmac::Key::from(okm),
             audit_sink,
@@ -1303,10 +1346,16 @@ impl SessionStore {
 
     fn with_audit_key(key: &[u8]) -> Self {
         Self {
+            limits: Limits::default(),
             sessions: RwLock::new(SessionIndex::default()),
             audit_key: ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key),
             audit_sink: None,
         }
+    }
+
+    pub(crate) fn with_limits(mut self, idle: Duration, maximum: Duration) -> Self {
+        self.limits = Limits { idle, maximum };
+        self
     }
 
     fn sink(&self) -> Option<&crate::audit::sink::AuditSink> {
@@ -1345,6 +1394,7 @@ impl SessionStore {
         let csrf = Secret::new(random_token(32));
         let csrf_key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, csrf.expose().as_bytes());
         let session = Arc::new(Session {
+            limits: self.limits,
             audit_ref: self.audit_ref(&id),
             user,
             #[cfg(test)]
@@ -1408,9 +1458,9 @@ impl SessionStore {
         (id, session)
     }
 
-    /// Look up a live session and mark it as used.
+    /// Read a session without extending it (including sign-in and sign-out).
     pub fn get(&self, id: &str) -> Option<Arc<Session>> {
-        self.get_at(id, Instant::now())
+        self.lookup(id, Instant::now())
     }
 
     /// Look up a live session and atomically acquire one per-user in-flight
@@ -1443,14 +1493,20 @@ impl SessionStore {
                 .and_then(|sem| sem.try_acquire_owned().ok());
             (session, permit)
         };
-        session.touch(now);
         match permit {
             Some(permit) => SessionLookup::Ready(session, permit),
             None => SessionLookup::RateLimited(session),
         }
     }
 
+    /// Simulate user activity at a chosen instant.
     pub fn get_at(&self, id: &str, now: Instant) -> Option<Arc<Session>> {
+        let session = self.lookup(id, now)?;
+        session.touch(now);
+        Some(session)
+    }
+
+    fn lookup(&self, id: &str, now: Instant) -> Option<Arc<Session>> {
         let session = rlock(&self.sessions).map.get(id)?.clone();
         if session.expired_at(now) {
             let removed = wlock(&self.sessions).remove(id);
@@ -1461,7 +1517,6 @@ impl SessionStore {
             }
             return None;
         }
-        session.touch(now);
         Some(session)
     }
 
@@ -1774,6 +1829,41 @@ pub(crate) mod tests {
         for id in [&ids[0], &ids[2], &ids[MAX_SESSIONS - 1], &newest] {
             assert!(store.get_at(id, later).is_some());
         }
+    }
+
+    #[test]
+    fn installation_limits_apply_to_requests_sweeps_and_sleep() {
+        let minute = Duration::from_secs(60);
+        let store = SessionStore::default().with_limits(15 * minute, 720 * minute);
+        let start = Instant::now();
+        let id = store.create_at(user(), tokens(), start);
+        let s = store.get(&id).unwrap();
+        assert!(s.is_over_by_the_wall(s.wall_created + 900));
+        assert!(!s.is_over_by_the_wall(s.wall_created + 899));
+        store.sweep_at(start + 15 * minute);
+        assert!(store.is_empty());
+        let id = store.create_at(user(), tokens(), start);
+        for elapsed in 1..720 {
+            assert!(store.get_at(&id, start + elapsed * minute).is_some());
+        }
+        assert!(store.get_at(&id, start + 720 * minute).is_none());
+    }
+
+    #[test]
+    fn background_lookups_cannot_renew_a_session() {
+        let store = SessionStore::default();
+        let t0 = Instant::now();
+        let id = store.create_at(user(), tokens(), t0);
+        for n in 1..10 {
+            assert!(matches!(
+                store.get_in_flight_at(&id, t0 + IDLE_TIMEOUT * n / 10),
+                SessionLookup::Ready(..)
+            ));
+        }
+        assert!(matches!(
+            store.get_in_flight_at(&id, t0 + IDLE_TIMEOUT),
+            SessionLookup::Missing
+        ));
     }
 
     #[test]

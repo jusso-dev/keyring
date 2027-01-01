@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use crate::secret::Secret;
 
@@ -47,6 +48,10 @@ pub struct Config {
     /// Public base URL with no trailing slash, for example `https://keyring.example.com`.
     pub base_url: String,
     pub session_secret: Secret,
+    /// How long a session can go without user activity.
+    pub session_idle: Duration,
+    /// Maximum lifetime from sign-in, regardless of activity.
+    pub session_max: Duration,
     pub allow_purge: bool,
     pub listen: SocketAddr,
     pub log_level: String,
@@ -471,6 +476,18 @@ impl Config {
             });
         }
 
+        // Older settings omit both limits. Keep their hour of idle time
+        // unless the operator has set a shorter absolute lifetime.
+        let session_max = session_minutes(&get, "KEYRING_SESSION_MAX_MINUTES", 720)?;
+        let session_idle =
+            session_minutes(&get, "KEYRING_SESSION_IDLE_MINUTES", 60.min(session_max))?;
+        if session_idle > session_max {
+            return Err(ConfigError::Invalid {
+                name: "KEYRING_SESSION_IDLE_MINUTES",
+                reason: "must not exceed KEYRING_SESSION_MAX_MINUTES".into(),
+            });
+        }
+
         let allow_purge = bool_var(&get, "KEYRING_ALLOW_PURGE")?;
 
         let listen = get("KEYRING_LISTEN")
@@ -603,6 +620,8 @@ impl Config {
             legacy_identity_setting: identity_name == Some(LEGACY_IDENTITY_VAR),
             base_url,
             session_secret: Secret::new(session_secret),
+            session_idle: Duration::from_secs(session_idle * 60),
+            session_max: Duration::from_secs(session_max * 60),
             allow_purge,
             listen,
             log_level,
@@ -1112,6 +1131,25 @@ fn u32_range(
     }
 }
 
+fn session_minutes(
+    get: &impl Fn(&str) -> Option<String>,
+    name: &'static str,
+    default: u64,
+) -> Result<u64, ConfigError> {
+    const MAX: u64 = 10_080;
+    let Some(value) = get(name) else {
+        return Ok(default);
+    };
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|m| (1..=MAX).contains(m) && value.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| ConfigError::Invalid {
+            name,
+            reason: format!("use a whole number of minutes from 1 to {MAX}"),
+        })
+}
+
 fn opt_origin(
     get: &impl Fn(&str) -> Option<String>,
     name: &'static str,
@@ -1441,6 +1479,77 @@ pub(crate) mod tests {
         assert!(!config.allow_purge);
         assert_eq!(config.listen.port(), 3000);
         assert!(!config.is_https());
+    }
+
+    #[test]
+    fn session_limits_preserve_legacy_defaults_and_accept_new_install_settings() {
+        let mut env = sample_env();
+        let config = load(&env).unwrap();
+        assert_eq!(config.session_idle, Duration::from_secs(60 * 60));
+        assert_eq!(config.session_max, Duration::from_secs(12 * 60 * 60));
+
+        env.insert("KEYRING_SESSION_IDLE_MINUTES", "15".into());
+        env.insert("KEYRING_SESSION_MAX_MINUTES", "720".into());
+        let config = load(&env).unwrap();
+        assert_eq!(config.session_idle, Duration::from_secs(15 * 60));
+        assert_eq!(config.session_max, Duration::from_secs(12 * 60 * 60));
+    }
+
+    #[test]
+    fn shorter_session_max_caps_only_implicit_idle() {
+        let mut env = sample_env();
+        env.insert("KEYRING_SESSION_MAX_MINUTES", "1".into());
+        let config = load(&env).unwrap();
+        assert_eq!(config.session_idle, Duration::from_secs(60));
+        assert_eq!(config.session_max, Duration::from_secs(60));
+
+        env.insert("KEYRING_SESSION_IDLE_MINUTES", "2".into());
+        assert!(matches!(
+            load(&env),
+            Err(ConfigError::Invalid {
+                name: "KEYRING_SESSION_IDLE_MINUTES",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn session_limits_accept_equal_values_at_both_bounds() {
+        let mut env = sample_env();
+        for minutes in [1, 10_080] {
+            env.insert("KEYRING_SESSION_IDLE_MINUTES", minutes.to_string());
+            env.insert("KEYRING_SESSION_MAX_MINUTES", minutes.to_string());
+            let config = load(&env).unwrap();
+            assert_eq!(config.session_idle, Duration::from_secs(minutes * 60));
+            assert_eq!(config.session_max, config.session_idle);
+        }
+    }
+
+    #[test]
+    fn session_limits_reject_invalid_minutes() {
+        for setting in [
+            "KEYRING_SESSION_IDLE_MINUTES",
+            "KEYRING_SESSION_MAX_MINUTES",
+        ] {
+            let mut env = sample_env();
+            for bad in [
+                "0",
+                "10081",
+                "-1",
+                "+1",
+                "1.5",
+                "1e2",
+                "15m",
+                "0x10",
+                "18446744073709551616",
+            ] {
+                env.insert(setting, bad.into());
+                assert!(
+                    matches!(load(&env), Err(ConfigError::Invalid { name, .. }) if name == setting),
+                    "{setting}={bad}"
+                );
+            }
+        }
     }
 
     #[test]

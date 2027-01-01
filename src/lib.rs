@@ -224,10 +224,10 @@ impl AppState {
             }
             _ => None,
         };
-        let sessions = Arc::new(SessionStore::with_audit_sink(
-            &config.session_secret,
-            audit_sink.clone(),
-        ));
+        let sessions = Arc::new(
+            SessionStore::with_audit_sink(&config.session_secret, audit_sink.clone())
+                .with_limits(config.session_idle, config.session_max),
+        );
         let csp = HeaderValue::from_str(&routes::headers::csp(&config.authority_host)).ok();
         let mut observers: Vec<Arc<dyn audit::Observe>> = Vec::new();
         if let Some(h) = &health {

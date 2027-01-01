@@ -15,6 +15,9 @@ param galleryImageId = ''
 param securityType = 'TrustedLaunch' // or 'ConfidentialVM', with a DC or EC size and your own image (see README.md)
 param vmSize = 'Standard_D2as_v5'
 param useFederatedCredential = true
+// New installs. Omit both on upgrade to keep 60 idle minutes and a 720-minute maximum.
+param sessionIdleMinutes = 15
+param sessionMaxMinutes = 720
 param trustedProxyHops = 1
 param logFormat = 'json'
 param staleAfterDays = 0

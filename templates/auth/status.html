@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}Status - Keyring{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Status</h1>
+  <p class="page-desc">Session limits for this installation. Only the deployment administrator can change them.</p>
+</div>
+<h2>Session limits</h2>
+{% call ui::table_wrap("session-caption") %}
+<table>
+  <caption class="visually-hidden" id="session-caption">Effective and recommended session limits</caption>
+  <thead><tr><th scope="col">Limit</th><th scope="col">Effective</th><th scope="col">Recommended</th><th scope="col">Comparison</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Without activity</th><td>{{ idle }} minute{% if idle != 1 %}s{% endif %}</td><td>15 minutes</td><td>{% if idle > 15 %}Longer than recommended{% elif idle < 15 %}Shorter{% else %}Matches{% endif %}</td></tr>
+    <tr><th scope="row">From sign-in</th><td>{{ maximum }} minute{% if maximum != 1 %}s{% endif %}</td><td>720 minutes</td><td>{% if maximum > 720 %}Longer than recommended{% elif maximum < 720 %}Shorter{% else %}Matches{% endif %}</td></tr>
+  </tbody>
+</table>
+{% endcall %}
+<p>The first limit reached ends the session. Background checks do not count as activity.</p>
+<p><strong>Lock</strong> ends your Keyring session and discards pending work. Sign in again to continue. <strong>Sign out</strong> also asks Microsoft to sign you out.</p>
+{% endblock %}
