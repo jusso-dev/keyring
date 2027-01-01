@@ -44,7 +44,8 @@ class Evidence(unittest.TestCase):
         self.digest = index["digest"]
         for name in verify.BOMS:
             self.write(name, {"bomFormat": "CycloneDX", "specVersion": "1.5", "metadata": {
-                "component": {"name": "keyring", "version": VERSION}},
+                "component": {"name": "keyring", "version": VERSION,
+                              "type": "container" if name == verify.BOMS[0] else "application"}},
                 "components": [{"name": "example", "type": "library"}]})
         self.write(verify.PROOF, {})
         self.make_record()
@@ -139,6 +140,16 @@ class Evidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "inventory version"):
                 self.check()
             path.write_text(original)
+
+    def test_swapped_inventory_roles_even_if_rehashed(self):
+        image, crates = (self.folder / name for name in verify.BOMS)
+        old = image.read_bytes()
+        image.write_bytes(crates.read_bytes())
+        crates.write_bytes(old)
+        self.make_record()
+        self.checksums()
+        with self.assertRaisesRegex(ValueError, "inventory subject"):
+            self.check()
 
     def test_wrong_repo_fails_even_with_matching_subjects(self):
         with mock.patch("subprocess.run") as run:

@@ -218,7 +218,7 @@ Verify `/healthz` returns `ok` with `Cache-Control: no-store`.
   - Platform and tool versions: runs on the local host (`darwin/arm64` and the local container engine's native architecture) rather than GitHub's pinned `ubuntu-24.04` (`linux/amd64`), Node `22.23.4`, `cargo-deny 0.20.2`, `cargo-audit 0.22.2`, `bicep v0.49.2`, and `terraform 1.11.4`.
 
 - `.github/workflows/docs.yml` builds and publishes the Docusaurus site in `website/` to GitHub Pages.
-- Check the result of `.github/workflows/release.yml` for each `vX.Y.Z` tag. A successful publishing run attests the `linux/amd64` image digest. With publishing disabled or on manual runs the attestation covers the OCI archive. Check the SBOM and [verify the delivered artefact](../../SECURITY.md#verifying-an-image). Build provenance alone does not sign the executable.
+- Check the result of `.github/workflows/release.yml` for each `vX.Y.Z` tag. Retain the entire `keyring-evidence` artifact before it expires. [Verify the delivery](../assurance/verify-release.md) against independently approved inputs. Manual runs are rehearsals. Only a publishing run can provide a separate registry proof.
 
 ---
 

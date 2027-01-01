@@ -20,7 +20,7 @@ The application and Azure resources require a separate deployment. A deployer ru
 | Deploy runs | One; the app reports unhealthy until the secrets are set | Two: `configOnly=true`, set the secrets, then the app |
 | Copies | `replicas`; above 1 turns on session affinity and needs `writeLockAccount` | `replicas`; above 1 turns on sticky sessions and needs `writeLockAccount` |
 
-Both run the same image on port 3000 with `/healthz` probes. Deploy by digest. For a release build, verify the successful workflow run, its SBOM and the attestation for the artefact you received. A tag push with `KEYRING_PUBLISH_IMAGE=true` can publish to `ghcr.io`. Otherwise the workflow attests an OCI archive. Manual runs never publish.
+Both run the same image on port 3000 with `/healthz` probes. [Verify the complete delivery](../assurance/verify-release.md) and deploy by digest. A tag push with `KEYRING_PUBLISH_IMAGE=true` can publish to `ghcr.io` and produce a separate registry proof. Manual runs never publish.
 
 ## Bicep modules
 

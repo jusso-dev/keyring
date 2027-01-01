@@ -24,21 +24,11 @@ A separate reporting email address, a fixed support period and an executable sig
 
 ## Verifying an image
 
-Check the [release workflow](.github/workflows/release.yml) run for the version you intend to deploy. A version tag alone does not establish that a build succeeded or that an image was published. The workflow checks the version, changelog, membership of `main` and CI results before building a tagged image.
+The [v1.0.0 run](https://github.com/jusso-dev/keyring/actions/runs/44909030906) attested `keyring-image.tar` and skipped registry publication. Its file proof verified offline. It predates the new evidence package.
 
-- On a successful release run triggered by a tag push with `KEYRING_PUBLISH_IMAGE=true`, the workflow publishes to `ghcr.io` and attests the published image digest. Use the digest from that run's summary.
-- With publishing disabled or on a manual dry run, the workflow instead attests the `keyring-image.tar` OCI archive. Check that the archive and its attestation are still available. The archive attestation covers only the file.
+The [manual rehearsal](https://github.com/jusso-dev/keyring/actions/runs/53172456108) produced an archive, two CycloneDX inventories, a build record, checksums and a signed file proof. The package passed [offline verification](docs/assurance/verify-release.md). Neither run demonstrated a published registry digest or a separately signed executable.
 
-A signed build attestation identifies the build and its output. It does not sign the executable itself. To verify a published image against the expected workflow and version tag, run:
-
-```sh
-gh attestation verify oci://ghcr.io/jusso-dev/keyring@sha256:<digest> \
-  --repo jusso-dev/keyring \
-  --signer-workflow jusso-dev/keyring/.github/workflows/release.yml \
-  --source-ref refs/tags/v<version>
-```
-
-If the command fails, don't deploy that image.
+Before installation, require a successful tagged run for the approved commit. Only a tag push with `KEYRING_PUBLISH_IMAGE=true` can publish. For a registry image, require a separate verified proof for its exact OCI digest. Stop if any required evidence is missing or fails.
 
 ## What's in scope
 

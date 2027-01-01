@@ -79,7 +79,7 @@ def github(path, bundle, root, commit, ref):
            "--repo", REPO, "--signer-workflow", REPO + "/.github/workflows/release.yml",
            "--source-digest", commit, "--source-ref", ref, "--deny-self-hosted-runners",
            "--bundle", str(bundle.resolve()), "--custom-trusted-root", str(root.resolve()),
-           "--format", "json"]
+           "--predicate-type", "https://slsa.dev/provenance/v1", "--format", "json"]
     result = subprocess.run(cmd, capture_output=True, timeout=90)
     require(result.returncode == 0,
             f"{bundle.name}: GitHub proof failed for {REPO} release.yml at {ref} {commit}. "
@@ -136,6 +136,9 @@ def check(folder, root, commit, version, ref, published):
         require(bom["bomFormat"] == "CycloneDX" and bom["specVersion"] and bom["components"],
                 f"empty or invalid CycloneDX inventory: {name}")
         component = bom["metadata"]["component"]
+        kind = "container" if name == BOMS[0] else "application"
+        require(component["name"] == "keyring" and component["type"] == kind,
+                f"wrong inventory subject: {name}")
         # The compiled crate retains its Cargo version even in a rehearsal.
         want = version if name == BOMS[0] else version.split("-dryrun.")[0]
         require(component["version"] == want, f"wrong inventory version: {name}")

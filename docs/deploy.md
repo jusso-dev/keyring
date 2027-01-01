@@ -53,22 +53,13 @@ az acr run -g <rg> -r <registry name> -f acr-task.yaml .
 
 ### Or use a published image
 
-For a published image, first check that the [release workflow](../.github/workflows/release.yml) succeeded for your tag and published a registry digest. It checks the commit on `main` and its CI results. Only a tag push with `KEYRING_PUBLISH_IMAGE=true` publishes an image. Otherwise the workflow attests an OCI archive. Manual runs always use the archive path. See [Verifying an image](../SECURITY.md#verifying-an-image). For a registry release, take the digest from the run summary and deploy by digest.
+Check the [release history and limits](../SECURITY.md#verifying-an-image). Follow the [offline verification guide](assurance/verify-release.md) in `--registry` mode before deploying a published image. Use the verified digest from the successful publishing run.
 
 ```
 ghcr.io/jusso-dev/keyring@sha256:<digest>
 ```
 
-Before you deploy it, check the attestation. This proves the image was built by that workflow from the source of that version's tag. Without the last two flags, any workflow run in the repository would do, on any branch:
-
-```sh
-gh attestation verify oci://ghcr.io/jusso-dev/keyring@sha256:<digest> \
-  --repo jusso-dev/keyring \
-  --signer-workflow jusso-dev/keyring/.github/workflows/release.yml \
-  --source-ref refs/tags/v<version>
-```
-
-There is no `latest` tag. If the package is public, Azure Container Apps and App Service can pull it without registry credentials. If you use a private registry, copy the image into it by digest, then run the check above against the original.
+There is no `latest` tag. If the package is public, Azure Container Apps and App Service can pull it without registry credentials. If you copy it into a private registry, preserve the complete index and confirm that the destination digest matches before deployment.
 
 **Private Azure Container Registry:** the app pulls with its managed identity. Set `useManagedIdentityForRegistry = true` (App Service) or `registryServer = '<name>.azurecr.io'` (Container Apps), and give the identity `AcrPull` on the registry. The identity exists after the config-only deploy in step 3, so on Container Apps grant AcrPull between the two runs. On App Service, which has one run, deploy, grant it, then restart the app:
 

@@ -2,6 +2,12 @@
 
 Summary of what has been tested, on which commit, what passed, and what remains unproven before a release or first client deployment.
 
+## Release verification on 1 January 2027 UTC
+
+[Manual run 53172456108](https://github.com/jusso-dev/keyring/actions/runs/53172456108) on `a58d1a1482fd6f3dceffae075fee29c49b07ad00` checked an amd64 archive and produced a signed package. It skipped login, publication and registry attestation. The [intake guide](assurance/verify-release.md) passed from an empty directory with a separately fetched root and network access denied during verification.
+
+The verifier returned exit code 1 for each of six altered copies. One changed archive byte, exchanged inventories and the image inventory from the old v1.0.0 run each named a checksum mismatch. A deleted row failed the entry check. Rehashing a changed inventory and substituting a genuine `astral-sh/uv` proof each failed provenance verification. That proof passed with its own file and repository and failed with the same file under `jusso-dev/keyring`. Tagged delivery and live registry publication with the new workflow remain untested.
+
 ## Test baseline
 
 | Item | Value |

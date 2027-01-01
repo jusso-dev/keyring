@@ -58,6 +58,9 @@ const sidebars = {
       },
       items: [
         'security/security',
+        'assurance/evidence',
+        'assurance/verify-release',
+        'assurance/cryptography',
         'threat-model',
         {type: 'link', label: 'Audit event fields', href: '/deploy#audit-event-fields'},
         {type: 'link', label: 'Audit sink', href: '/deploy#audit-sink'},
