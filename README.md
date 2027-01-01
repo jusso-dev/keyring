@@ -8,7 +8,7 @@
 
 Keyring is a self-hosted console for teams that manage secrets, certificates and keys in Azure Key Vault. Sign in with Entra ID. Keyring calls your vaults as you, and Azure checks your permissions. You can request activation of an eligible role through Privileged Identity Management (PIM) or email the vault owners to request access.
 
-Azure Key Vault stores the items and their tags. Keyring has no separate database for vault contents. It holds sessions, tokens, pending imports and certificate uploads in memory. Your browser can keep pinned and recent item names and paths. Keyring can send its audit events to Log Analytics for use with Microsoft Sentinel and email notifications through Azure Communication Services.
+Azure Key Vault stores the items and their tags. Keyring has no separate database for vault contents. The Keyring server writes no secret values to disk. Protect host swap, crash dumps and any files people download separately. It holds sessions, tokens, pending imports and certificate uploads in memory. Your browser can keep pinned and recent item names and paths. Keyring can send its audit events to Log Analytics for use with Microsoft Sentinel and email notifications through Azure Communication Services.
 
 Keyring is written in Rust (Axum and Askama) and ships as a single Docker image. There's no Node.js or npm anywhere in the build.
 
@@ -195,7 +195,7 @@ Choose whether Key Vault renews the certificate or emails the vault's contacts, 
 <img src="docs/images/screenshots/certificate-renewal.png" alt="Renewal settings for internal-gateway with options to renew automatically or email the vault's certificate contacts, Do nothing greyed out because Key Vault won't remove an action once set, and a days before expiry box set to 30" width="800">
 </details>
 
-The Keys list marks keys managed by certificates. The Keys pages only show public key material. An authorised user can download an exportable private key from the certificate's backing secret through **Certificates**.
+The Keys list marks keys managed by certificates. The Keys pages only show public key material. The Keys client has no export, backup, release, decrypt, unwrap or sign call. The [`no_route_can_reach_private_key_operations` test](tests/integration/keys.rs) checks the client source for those operation paths. An authorised user can download an exportable private key from the certificate's backing secret through **Certificates**.
 
 <img src="docs/images/screenshots/keys-list.png" alt="Keys list for kv-payments-prod showing five keys, two marked Managed by a certificate and one marked Expires within 30 days, with owners and expiry dates" width="800">
 
@@ -350,7 +350,7 @@ See [docs/architecture.md](docs/architecture.md) for more.
 
 ## Threat model
 
-Keyring uses delegated tokens for people's vault operations and separate managed identity permissions for infrastructure. Choose private ingress or a public endpoint restricted to trusted IP ranges. Verify the effective network rules, DNS and any proxy in front of the app after deployment. The diagram shows the trust boundaries and which identity makes each call.
+Keyring uses delegated tokens for people's vault operations and separate [managed identity grants](docs/design/07-identity-and-access.md#managed-identity-grants) for infrastructure. Choose private ingress or a public endpoint restricted to trusted IP ranges. Verify the effective network rules, DNS and any proxy in front of the app after deployment. The diagram shows the trust boundaries and which identity makes each call.
 
 ![Keyring threat model. People and attackers on the left, Keyring in the middle, the Microsoft cloud on the right, with trust boundaries between them. Red T-numbers mark where each threat is stopped.](docs/images/threat-model.svg)
 
@@ -368,7 +368,7 @@ The threats reviewers ask about first:
 | T18 | Accidental or malicious deletes | Typed-name confirmation on the server, purge off by default, no bulk delete | The CLI and portal can still delete |
 | T23 | Supply chain or container tampering | Pinned toolchain, crates, actions and image digests, `cargo deny` and `cargo audit`, distroless non-root image, [verify provenance for the exact release artefact](SECURITY.md#verifying-an-image) | Trust in crates and base images that pass the checks |
 | T28 | A value read around Keyring's controls | Reveal limits, step-up and the reason gate in Keyring | Keyring's own controls: the CLI and portal aren't limited. Use Conditional Access on Key Vault |
-| T39 | Unrestricted internet access | Choose private ingress or restrict public access to trusted IP ranges. Verify the combined rules and each proxy | A proxy or overly broad allow-list can expose Keyring |
+| T39 | Unrestricted internet access | The templates stop deployment if the required access setting is missing or an IPv4 range is wider than /16. Verify the combined rules and each proxy | A proxy or overly broad allow-list can expose Keyring |
 
 All 39 threats, with STRIDE categories, assets and trust boundaries, are in [docs/threat-model.md](docs/threat-model.md). The controls behind them, with source files and tests, are in [Security architecture and controls](docs/security/01-security.md). To report a problem, see [SECURITY.md](SECURITY.md).
 

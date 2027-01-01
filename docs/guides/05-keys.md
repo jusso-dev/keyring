@@ -79,7 +79,7 @@ This walkthrough covers keys: create one, set a rotation policy so Key Vault mak
 
 ## What Keyring deliberately can't do with keys
 
-- Export a private key from **Keys**. If a certificate owns the key, [Certificates](04-certificates.md) can download its backing secret with the private key when the key is exportable and you have permission. Reveal limits can block that download.
+- Export a private key from **Keys**. The Keys client has no export, backup, release, decrypt, unwrap or sign call. The `no_route_can_reach_private_key_operations` test checks those paths in its source. If a certificate owns the key, [Certificates](04-certificates.md) can download its backing secret with the private key when the key is exportable and you have permission. Reveal limits can block that download.
 - Encrypt, decrypt, sign, verify, wrap or unwrap. Apps do that with Key Vault directly, with their own identity.
 - Import a key you made elsewhere. Use the Azure CLI.
 - Change a key that belongs to a certificate. "This key belongs to the certificate" and its name. "Change it from the certificate."

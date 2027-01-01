@@ -1,6 +1,8 @@
 //! Keyring: a plain-English web front end for Azure Key Vault.
 //!
-//! Every Azure call is made as the signed-in user. Nothing is stored.
+//! User vault operations use the signed-in person's delegated token.
+//! A managed identity can handle infrastructure calls. Sessions and pending
+//! work live in memory. The server writes no secret values to disk.
 
 pub(crate) mod age;
 pub mod audit;

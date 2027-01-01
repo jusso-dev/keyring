@@ -545,8 +545,8 @@ Read as "make a new version". The primary button is the accent, never danger.
   that has the rest. Colour marks what is wrong; what is fine is quiet.
 - **Executive reports (`/reports/executive`)**: the settings on the left, a
   live preview beside them, and the downloads (HTML, which prints to PDF,
-  CSV and JSON) in the command bar. Nothing is stored: every setting is in
-  the address. "Leave Keyring's name off" removes the mark and the name.
+  CSV and JSON) in the command bar. Keyring keeps no report copy. The address
+  contains the settings. "Leave Keyring's name off" removes the mark and the name.
 - Report colours are a fixed enum (`ReportTheme` in `src/executive.rs`):
   `cobalt`, `navy`, `emerald`, `slate`, `burgundy` and `teal` in the address,
   Blue, Navy, Green, Grey, Burgundy and Teal on the page. They are static

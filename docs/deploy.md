@@ -129,7 +129,7 @@ Until the secrets are set in step 4, the app has nothing to start with.
 
 ### Network access
 
-Keyring is a console for secrets, so it must only be reachable from networks you trust (threat T39 in the [threat model](threat-model.md)). The templates validate the ingress parameters. The operator must also verify the effective access paths, including any upstream proxy.
+Keyring is a console for secrets, so it must only be reachable from networks you trust (threat T39 in the [threat model](threat-model.md)). The Bicep and Terraform templates stop deployment if an IPv4 range is wider than /16. App Service and Container Apps require a private ingress configuration or a list of trusted public ranges. The VM requires the reverse proxy's source range. The operator must also verify the effective access paths, including any upstream proxy.
 
 | Host | Private (recommended) | Trusted IP ranges |
 | --- | --- | --- |

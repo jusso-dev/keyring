@@ -1,8 +1,8 @@
 //! Multi-environment grouping, parity matrix and cross-environment helpers.
 //!
 //! Pure functions over Azure Resource Graph vault metadata and Key Vault item
-//! lists (names and properties only, never values). Nothing is stored outside
-//! Azure: environment labels and groups come from each vault's ARM tags, with
+//! lists (names and properties only, never values). Environment labels and
+//! groups come from each vault's ARM tags, with
 //! a fallback to common vault name suffixes such as `-dev`, `-test` and
 //! `-prod`.
 

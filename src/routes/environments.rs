@@ -2,7 +2,7 @@
 //! export parity reports to CSV, and set distinct per-environment values for a
 //! secret in one audited workflow.
 //!
-//! Nothing is stored outside Azure. Environment labels and groups come from
+//! Environment labels and groups come from
 //! each vault's ARM tags (or standard suffixes such as `-dev`, `-test`,
 //! `-prod`). The comparison matrix reads only names and properties via
 //! [`super::every_vault`]; values are never read.

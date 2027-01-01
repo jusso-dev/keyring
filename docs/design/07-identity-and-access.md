@@ -29,20 +29,30 @@ One single-tenant app registration acts as both the app people sign in to and th
 
 Keyring has one user-assigned managed identity (`<name>-id` in the templates) for everything it does as itself, set by `KEYRING_MANAGED_IDENTITY_CLIENT_ID`. `KEYRING_FEDERATED_IDENTITY_CLIENT_ID` is a deprecated alias read for one release; Keyring refuses to start if both are set to different values. No future feature may add a second identity or a client secret for Keyring's own calls.
 
-**What it holds, exactly:**
+### Managed identity grants
 
-| Grant | Scope | Given by | Used for | When |
+The App Service, Container Apps and VM stacks use the same modules in `infra/modules/<module>.bicep` and `infra/terraform/modules/<module>/main.tf`. The templates grant no role on user vaults or permission to read workspace logs. The last two Azure roles below require separate assignments by the operator.
+
+| Role or trust | Scope | Purpose | Template or administrator | When required |
 |---|---|---|---|---|
-| A **federated credential** on Keyring's app registration: issuer `https://login.microsoftonline.com/<tenant ID>/v2.0`, subject the identity's principal ID, audience `api://AzureADTokenExchange` | The app registration | The identity administrator (`az ad app federated-credential create`) | Proving to Entra that it is Keyring (I-08), in place of a client secret | `useFederatedCredential` |
-| **Monitoring Metrics Publisher** (`3913510d-42f4-4e42-8a64-420c390055eb`) | One data collection rule, the audit sink's | `infra/modules/audit-sink.bicep` | Writing rows to `KeyringAudit_CL` (I-24). It can't read, change or delete any row | `auditWorkspaceId` |
-| A **custom role**, "Keyring email sender (`<name>`)", with exactly `Microsoft.Communication/CommunicationServices/Read` and `Microsoft.Communication/CommunicationServices/Write`, no data actions, no `ListKeys` or `RegenerateKey`, no Email Service permission, no wildcard. **Assigned directly to the identity**, not through a group (group assignments don't work for managed identities with ACS) | One Communication Services resource, `<name>-acs`, in Keyring's own resource group | `infra/modules/notify.bicep` | Sending email (I-25). Azure has no "send email" action, so Read and Write is the narrowest role that can send | `notifyDomain` |
-| **Storage Blob Data Contributor** | The `keyring-write-locks` container in one storage account | Whoever makes the account (not in the templates) | Holding a claim on an item while one copy of Keyring changes it. The claims hold no value or name | `writeLockAccount`, needed for more than one copy |
-| **Key Vault Secrets User** | Keyring's own config vault only | `infra/modules/config-vault.bicep` | The platform resolving the Key Vault references for the client secret and session secret at start. Keyring's code never calls the config vault | Always, with the templates |
-| **AcrPull** | One private Azure Container Registry | Whoever deploys (not in the templates) | The platform pulling Keyring's image. Keyring's code never calls the registry | A private registry is used (`docs/deploy.md`) |
+| Key Vault Secrets User | Dedicated configuration vault | The platform resolves references to the session secret and, when used, the client secret. The role can read all secrets in this vault. Keep user secrets elsewhere. | `config-vault`, all three hosts | Always |
+| Monitoring Metrics Publisher | One data collection rule | Send events to `KeyringAudit_CL` (I-24). This grant gives no access to read, edit or delete the logged rows. | `audit-sink`, all three hosts | Optional, `auditWorkspaceId` or `audit_workspace_id` |
+| Keyring email sender (`<name>`) | Direct assignment on the one Communication Services resource `<name>-acs`. The custom role is defined at resource group scope. | Send email (I-25). Its only actions are `Microsoft.Communication/CommunicationServices/Read` and `Microsoft.Communication/CommunicationServices/Write`. This includes resource writes. There are no data actions or key listing permissions. | `notify`, all three hosts | Optional, `notifyDomain` or `notify_domain` |
+| Federated credential (Entra trust) | Keyring's app registration | Authenticate as the application in place of a client secret (I-08) | Identity administrator for Bicep, or the separate Terraform `entra-app` module with `managed_identity_principal_id` | Optional, when using federation |
+| AcrPull | One private Azure Container Registry | The platform pulls Keyring's image | Operator for App Service (`useManagedIdentityForRegistry` or `use_managed_identity_for_registry`) or Container Apps (`registryServer` or `registry_server`) | Only for these private registry pulls |
+| Storage Blob Data Contributor | The `keyring-write-locks` container in one storage account | Hold a claim while a replica changes an item. Claims contain neither the item name nor its value. | Operator for App Service or Container Apps (`writeLockAccount` or `write_lock_account`) | Optional for one replica, required for multiple replicas |
 
-**Check effective permissions.** Keep the identity off user vaults and workspace data. Check inherited assignments as well as direct grants. It needs no directory search or role assignment permissions. Sharing uses the sharer's delegated token.
+**Check the assignments.** Set `PRINCIPAL_ID` to the managed identity's object ID and `RESOURCE_ID` to a full Azure resource ID. Run this for each resource above and for user vaults and workspaces that should be out of reach. The scope column shows where each direct or inherited Azure RBAC role was assigned.
 
-**Why the federated credential is safe today.** It lets the identity act as the Keyring app registration. The registration holds only delegated permissions, and the OBO exchange needs a signed-in person's token, so the identity cannot reach any vault while nobody is signed in. That holds only while the app registration has **no application permissions** (threat T3).
+```sh
+az role assignment list --assignee-object-id "$PRINCIPAL_ID" \
+  --scope "$RESOURCE_ID" --include-inherited --fill-principal-name false \
+  --query '[].{role:roleDefinitionName,scope:scope}' --output table
+```
+
+Check group memberships and their assignments, vault access policies and Entra permissions separately. Sharing uses the sharer's delegated token. The service identity needs no directory search or role assignment permission.
+
+**Federation.** The issuer is `https://login.microsoftonline.com/<tenant ID>/v2.0`, the subject is the identity's principal ID and the audience is `api://AzureADTokenExchange`. The credential lets the identity act as the application. The on-behalf-of exchange still requires a signed-in person's token. Keep the app registration free of application permissions (threat T3) and review the identity's own grants independently.
 
 ## Key Vault roles people need
 
