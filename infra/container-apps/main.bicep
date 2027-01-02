@@ -554,9 +554,10 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (!configOnly) {
           ]
         }
       ]
-      // Keyring needs up to 50 seconds to stop: 20 for requests in flight,
-      // then 10 each to read owners for email, send email and send audit events.
-      // The default 30 could cut the audit flush off.
+      // Keyring needs up to 55 seconds to stop: 20 for requests in flight,
+      // then 10 each to read owners for email, send email and send audit
+      // events, plus 5 for a final protected-drop alarm. The default 30 could
+      // cut the audit flush off.
       terminationGracePeriodSeconds: 60
       scale: {
         minReplicas: replicas

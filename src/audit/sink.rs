@@ -824,28 +824,52 @@ impl AuditSink {
         let mut shutdown_backoff = self.tuning.backoff_first;
         while let Some((batch, kind)) = self.next_batch() {
             if Instant::now() >= deadline {
-                let protected = batch.iter().filter(|r| r.alarm_on_drop).count() as u64;
+                let mut q = lock(&self.queue);
+                let mut rows = std::mem::take(&mut q.rows);
+                q.in_flight = 0;
+                q.in_flight_protected = 0;
+                drop(q);
+                let batch_real = !matches!(kind, BatchKind::EndpointCheck);
+                let mut dropped_n = rows.len();
+                let mut protected = rows.iter().filter(|r| r.alarm_on_drop).count() as u64;
+                if batch_real {
+                    dropped_n += batch.len();
+                    protected += batch.iter().filter(|r| r.alarm_on_drop).count() as u64;
+                }
+                rows.clear();
                 self.note_protected_drops(protected, "shutdown");
-                self.drop_in_flight(&self.counts.dropped_at_shutdown);
-                continue;
+                self.count_shutdown_drop(dropped_n);
+                break;
             }
             match self.deliver(batch, kind, Some(deadline), &mut stop).await {
                 Ok(Delivery::Ok) => {
                     shutdown_backoff = self.tuning.backoff_first;
                 }
-                Ok(Delivery::Halved | Delivery::ProbeEndpoint) => {
-                    // Continue halving / probing / retesting until settled or
-                    // shutdown grace runs out.
+                Ok(Delivery::Halved) => {
+                    // Continue halving immediately until settled or deadline.
+                }
+                Ok(Delivery::ProbeEndpoint) => {
+                    // Reset shutdown backoff whenever we progress through a
+                    // probe or drop a poison row after an accepted probe so
+                    // consecutive bad rows cannot starve good rows behind them.
+                    shutdown_backoff = self.tuning.backoff_first;
                 }
                 Ok(Delivery::Rejected) => {
                     let left = deadline.saturating_duration_since(Instant::now());
                     if left <= shutdown_backoff {
                         let rows = std::mem::take(&mut lock(&self.queue).rows);
+                        let dropped = rows.len();
                         let protected = rows.iter().filter(|r| r.alarm_on_drop).count() as u64;
                         self.note_protected_drops(protected, "rejected_at_shutdown");
                         self.counts
                             .dropped_rejected
-                            .fetch_add(rows.len() as u64, Ordering::Relaxed);
+                            .fetch_add(dropped as u64, Ordering::Relaxed);
+                        if dropped > 0 {
+                            tracing::warn!(
+                                dropped,
+                                "audit sink: shutdown grace ran out while ingestion was refusing batches; remaining events were only written to standard output"
+                            );
+                        }
                         break;
                     }
                     tokio::time::sleep(shutdown_backoff).await;
@@ -883,7 +907,10 @@ impl AuditSink {
                 ProbeStage::CheckEndpoint => {
                     if !q.rows.is_empty() {
                         let probe = self.fresh_probe_row();
-                        q.in_flight = 1;
+                        // Synthetic probe is not a real queued audit row: keep
+                        // in_flight at 0 so a hung shutdown never counts it as
+                        // a lost audit event.
+                        q.in_flight = 0;
                         q.in_flight_protected = 0;
                         return Some((vec![probe], BatchKind::EndpointCheck));
                     }
@@ -1166,11 +1193,15 @@ impl AuditSink {
                                     single_refusals: u32::from(n == 1),
                                     stage: ProbeStage::Normal,
                                 });
-                                // During shutdown, start probing and halving a
-                                // refused multi-row batch immediately instead
-                                // of sleeping away shutdown_grace.
-                                if deadline.is_some() && n > 1 {
-                                    Delivery::Halved
+                                // During shutdown, start probing and halving
+                                // immediately instead of sleeping between the
+                                // first and second refusal of a single row.
+                                if deadline.is_some() {
+                                    if n > 1 {
+                                        Delivery::Halved
+                                    } else {
+                                        Delivery::ProbeEndpoint
+                                    }
                                 } else {
                                     Delivery::Rejected
                                 }
@@ -1206,6 +1237,10 @@ impl AuditSink {
                                     rec.single_refusals = rec.single_refusals.saturating_add(1);
                                     if rec.single_refusals >= SINGLE_ROW_RETRIES {
                                         rec.stage = ProbeStage::CheckEndpoint;
+                                        Delivery::ProbeEndpoint
+                                    } else if deadline.is_some() {
+                                        // During shutdown, don't sleep between
+                                        // the 1st and 2nd refusal of one row.
                                         Delivery::ProbeEndpoint
                                     } else {
                                         Delivery::Rejected

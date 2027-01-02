@@ -310,12 +310,15 @@ pub fn app(state: AppState) -> Router {
 
 /// Shut down background tasks in order after the HTTP listener stops:
 /// 1. Stop the periodic health timer (keeping `HealthWatch` for a final check).
-/// 2. Finish vault-owner lookups so activity emails are queued.
-/// 3. Drain already-queued emails while the audit sink is still open so their
-///    `notify.*` audit events reach Log Analytics.
-/// 4. Flush the audit sink (halving refused batches until `shutdown_grace`).
-/// 5. If sink shutdown dropped any protected audit record, enqueue the admin
-///    alarm now and let the email notifier deliver it before closing.
+/// 2. Finish vault-owner lookups so activity emails are queued (up to 10 s).
+/// 3. Run the full `Notifier::shutdown()` while the audit sink is still open so
+///    every `notify.sent`, `notify.failed` and `status_unknown` audit row
+///    reaches Log Analytics (up to 10 s).
+/// 4. Flush the audit sink (halving refused batches until `shutdown_grace`, up
+///    to 10 s).
+/// 5. If sink shutdown dropped any protected audit record, send one separate
+///    final admin alarm with a short 5-second timeout (never behind a stuck
+///    mail; its own `notify.*` row is written to standard output only).
 pub async fn shutdown_background(
     health: Option<Arc<notify::health::HealthWatch>>,
     activity: Option<Arc<notify::activity::ActivityWatch>>,
@@ -328,16 +331,13 @@ pub async fn shutdown_background(
     if let Some(a) = activity {
         a.shutdown().await;
     }
-    if let Some(n) = &notifier {
-        n.drain().await;
+    if let Some(n) = notifier {
+        n.shutdown().await;
     }
     if let Some(sink) = audit_sink {
         sink.shutdown().await;
     }
     if let Some(h) = &health {
-        h.flush_protected_drop_alert();
-    }
-    if let Some(n) = notifier {
-        n.shutdown().await;
+        h.flush_protected_drop_alert().await;
     }
 }

@@ -2623,3 +2623,217 @@ async fn shutdown_background_emails_admins_when_sink_drops_protected_row_at_shut
     );
     assert!(acs.state.violations().is_empty());
 }
+
+/// During `shutdown_background`, `Notifier::shutdown()` must finish BEFORE
+/// `AuditSink::shutdown()` closes the sink so `notify.sent` (`status_unknown`
+/// on a pending poll) and `notify.failed` (on a 503-failing mail service)
+/// arrive at Log Analytics ingestion rather than being lost to stdout only.
+#[tokio::test]
+async fn shutdown_background_delivers_notify_audit_rows_on_pending_poll_and_503_mail() {
+    // Case A: healthy mail service with a result poll still pending at shutdown.
+    {
+        let ingest = ingestion::start().await;
+        let identity = support::start_identity().await;
+        let acs = support::acs::start().await;
+        *acs.state.poll_after.lock().unwrap() = 5;
+        acs.state
+            .statuses
+            .lock()
+            .unwrap()
+            .extend(["Running", "Running", "Running"]);
+
+        let mut extra = sink_settings(&ingest, &identity);
+        extra.extend([
+            (
+                "KEYRING_NOTIFY_ACS_ENDPOINT",
+                "https://keyring-test.australia.communication.azure.com".to_owned(),
+            ),
+            (
+                "KEYRING_NOTIFY_SENDER",
+                "DoNotReply@mail.example.com".to_owned(),
+            ),
+            ("KEYRING_NOTIFY_ADMINS", "ops@example.com".to_owned()),
+            ("KEYRING_NOTIFY_TYPES", "health".to_owned()),
+            ("KEYRING_TEST_NOTIFY_ACS_URL", acs.url()),
+        ]);
+        let w = support::world_configured(extra, |c| {
+            c.audit_sink.as_mut().unwrap().tuning = quick();
+            c.notify.as_mut().unwrap().tuning.shutdown_grace = Duration::from_millis(250);
+            c.notify.as_mut().unwrap().tuning.poll_wait_max = Duration::from_secs(5);
+            c.notify.as_mut().unwrap().tuning.poll_wait_default = Duration::from_secs(5);
+        })
+        .await;
+        w.state
+            .health
+            .as_ref()
+            .unwrap()
+            .emergency_sign_in(std::time::SystemTime::now());
+        until("ACS accepted email", || !acs.state.attempts().is_empty()).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        keyring::shutdown_background(
+            w.state.health.clone(),
+            w.state.activity.clone(),
+            w.state.notifier.clone(),
+            w.state.audit_sink.clone(),
+        )
+        .await;
+
+        let rows = ingest.state.rows();
+        assert!(
+            rows.iter()
+                .any(|r| r["Action"] == "notify.sent" && r["ReasonCode"] == "status_unknown"),
+            "pending-poll notify.sent (status_unknown) must reach ingestion before sink closes: {rows:#?}"
+        );
+    }
+
+    // Case B: mail service returning 503 so email cannot send before shutdown_grace.
+    {
+        let ingest = ingestion::start().await;
+        let identity = support::start_identity().await;
+        let acs = support::acs::start().await;
+        for _ in 0..30 {
+            acs.state
+                .script
+                .lock()
+                .unwrap()
+                .push_back(support::acs::Answer::Status(503, None));
+        }
+
+        let mut extra = sink_settings(&ingest, &identity);
+        extra.extend([
+            (
+                "KEYRING_NOTIFY_ACS_ENDPOINT",
+                "https://keyring-test.australia.communication.azure.com".to_owned(),
+            ),
+            (
+                "KEYRING_NOTIFY_SENDER",
+                "DoNotReply@mail.example.com".to_owned(),
+            ),
+            ("KEYRING_NOTIFY_ADMINS", "ops@example.com".to_owned()),
+            ("KEYRING_NOTIFY_TYPES", "health".to_owned()),
+            ("KEYRING_TEST_NOTIFY_ACS_URL", acs.url()),
+        ]);
+        let w = support::world_configured(extra, |c| {
+            c.audit_sink.as_mut().unwrap().tuning = quick();
+            c.notify.as_mut().unwrap().tuning.shutdown_grace = Duration::from_millis(250);
+            c.notify.as_mut().unwrap().tuning.backoff_first = Duration::from_millis(50);
+            c.notify.as_mut().unwrap().tuning.backoff_max = Duration::from_millis(100);
+        })
+        .await;
+        w.state
+            .health
+            .as_ref()
+            .unwrap()
+            .emergency_sign_in(std::time::SystemTime::now());
+        until("ACS saw 503 attempt", || !acs.state.attempts().is_empty()).await;
+
+        keyring::shutdown_background(
+            w.state.health.clone(),
+            w.state.activity.clone(),
+            w.state.notifier.clone(),
+            w.state.audit_sink.clone(),
+        )
+        .await;
+
+        let rows = ingest.state.rows();
+        assert!(
+            rows.iter().any(|r| r["Action"] == "notify.failed"),
+            "503-failing mail notify.failed must reach ingestion before sink closes: {rows:#?}"
+        );
+    }
+}
+
+/// Four consecutive poison rows ahead of good rows at shutdown must NOT grow
+/// `shutdown_backoff` into throwing away the good rows when the endpoint
+/// accepts the probe.
+#[tokio::test]
+async fn shutdown_isolates_consecutive_poison_rows_without_dropping_good_rows() {
+    let r = rig(Tuning {
+        flush_every: Duration::from_secs(3600),
+        batch_max: 20,
+        backoff_first: Duration::from_secs(1),
+        backoff_max: Duration::from_secs(10),
+        shutdown_grace: Duration::from_secs(3),
+        ..quick()
+    })
+    .await;
+    *r.ingest.state.reject_if.lock().unwrap() = Some(Box::new(|rows| {
+        rows.iter()
+            .any(|row| {
+                row["ItemName"]
+                    .as_str()
+                    .is_some_and(|n| n.starts_with("poison-"))
+            })
+            .then_some(400)
+    }));
+
+    for n in 0..4 {
+        let mut ev = event(n);
+        ev.item_name = Some(format!("poison-{n}"));
+        r.sink.enqueue(&ev);
+    }
+    for n in 0..4 {
+        r.sink.enqueue(&event(n));
+    }
+    r.sink.shutdown().await;
+    let h = r.sink.health();
+    assert_eq!(h.dropped_rejected, 4, "{h:?}");
+    assert_eq!(h.dropped_at_shutdown, 0, "{h:?}");
+    assert_eq!(
+        h.sent, 4,
+        "all 4 good rows behind 4 consecutive poison rows must be delivered at shutdown: {h:?}"
+    );
+    let names = item_names(&r);
+    for good in ["item-0", "item-1", "item-2", "item-3"] {
+        assert!(names.contains(&good.to_owned()), "{names:?}");
+    }
+}
+
+/// If `shutdown_grace` expires while a synthetic `audit.sink_probe` is hung in
+/// flight, the probe must NOT be counted as a lost audit row in
+/// `dropped_at_shutdown` (`in_flight == 0` for `EndpointCheck`).
+#[tokio::test]
+async fn hung_endpoint_probe_at_shutdown_does_not_count_as_lost_audit_row() {
+    let r = rig(Tuning {
+        flush_every: Duration::from_millis(30),
+        backoff_first: Duration::from_millis(20),
+        backoff_max: Duration::from_millis(40),
+        shutdown_grace: Duration::from_millis(250),
+        ..quick()
+    })
+    .await;
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (_release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let pause_holder = Arc::new(std::sync::Mutex::new(Some((entered_tx, release_rx))));
+    let ingest_state = r.ingest.state.clone();
+    // Refuse item-0 with 400 so the 2nd refusal triggers the synthetic probe,
+    // and arm the pause right before the synthetic probe arrives.
+    let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    *r.ingest.state.reject_if.lock().unwrap() = Some(Box::new(move |rows| {
+        if rows.len() == 1 && rows[0]["ItemName"] == "item-0" {
+            let n = seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n == 1
+                && let Some(p) = pause_holder.lock().unwrap().take()
+            {
+                *ingest_state.pause.lock().unwrap() = Some(p);
+            }
+            return Some(400);
+        }
+        None
+    }));
+
+    r.sink.enqueue(&event(0));
+    tokio::time::timeout(Duration::from_secs(5), entered_rx)
+        .await
+        .expect("synthetic probe entered ingestion")
+        .unwrap();
+
+    r.sink.shutdown().await;
+    let h = r.sink.health();
+    assert_eq!(
+        h.dropped_at_shutdown, 1,
+        "synthetic probe hung at shutdown must not be counted as an extra lost audit row: {h:?}"
+    );
+    assert_eq!(h.dropped_protected, 1, "{h:?}");
+}

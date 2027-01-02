@@ -154,9 +154,10 @@ async fn main() -> ExitCode {
     })
     .await;
     // After the last request: stop the health timer, finish activity lookups,
-    // drain queued email while the audit sink is still open, flush the audit
-    // sink, then send any final protected-drop health alarm before closing the
-    // email notifier.
+    // shut down the email notifier while the audit sink is still open so every
+    // `notify.*` event reaches Log Analytics, flush the audit sink, then make
+    // one short final attempt to email admins if sink shutdown dropped any
+    // protected audit records.
     keyring::shutdown_background(health, activity, notifier, audit_sink).await;
     if let Err(err) = served {
         tracing::error!(error = %err, "server error");

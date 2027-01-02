@@ -503,12 +503,29 @@ impl HealthWatch {
         self.prune(now);
     }
 
-    /// Final check run during graceful shutdown after the audit sink has
-    /// finished flushing and before the email notifier closes, so any
-    /// protected audit records dropped at shutdown still trigger an email.
-    pub fn flush_protected_drop_alert(&self) {
+    /// Final check run during graceful shutdown after both [`Notifier::shutdown`]
+    /// and [`AuditSink::shutdown`] have finished. If sink shutdown dropped any
+    /// protected audit records, sends one separate final admin alarm bounded to
+    /// 5 seconds (never behind stuck mail; its own `notify.*` row is written to
+    /// standard output only).
+    pub async fn flush_protected_drop_alert(&self) {
         let Some(sink) = &self.sink else { return };
-        self.check_protected_drops(sink.health(), self.clock.now(), true);
+        let h = sink.health();
+        let now = self.clock.now();
+        let Some((newly_dropped, total_protected)) =
+            lock(&self.protected_drops).take_due_with_force(h.dropped_protected, now, true)
+        else {
+            return;
+        };
+        tracing::error!(
+            newly_dropped,
+            total_protected,
+            "health: protected audit record(s) dropped during shutdown; sending final alarm to the admins"
+        );
+        let n = self.protected_drop_notice(newly_dropped, total_protected);
+        self.notifier
+            .send_final_health(self.to_admins(n), Duration::from_secs(5))
+            .await;
     }
 
     /// Alert administrators immediately when the configured emergency account
@@ -577,18 +594,8 @@ impl HealthWatch {
         *asked = (started && put.may_go_later()).then_some(Asked { at: now, taken });
     }
 
-    fn check_protected_drops(&self, h: SinkHealth, now: SystemTime, force: bool) {
-        let Some((newly_dropped, total_protected)) =
-            lock(&self.protected_drops).take_due_with_force(h.dropped_protected, now, force)
-        else {
-            return;
-        };
-        tracing::error!(
-            newly_dropped,
-            total_protected,
-            "health: protected audit record(s) dropped from the audit sink; emailing the admins"
-        );
-        let n = Notice::plain("Protected audit records were dropped from Keyring's audit sink")
+    fn protected_drop_notice(&self, newly_dropped: u64, total_protected: u64) -> Notice {
+        Notice::plain("Protected audit records were dropped from Keyring's audit sink")
             .footer(HEALTH_FOOTER)
             .line("One or more high-value audit records (reveals, private key downloads, copies, shares, revokes, reveal-limit changes or purges) could not be delivered to Log Analytics and were dropped.")
             .line("Reconcile the missing event(s) against Keyring's standard output console log immediately and inspect /status and /healthz/audit.")
@@ -600,7 +607,21 @@ impl HealthWatch {
             .link(
                 format!("{}/status", self.settings.base_url),
                 "Open Status in Keyring",
-            );
+            )
+    }
+
+    fn check_protected_drops(&self, h: SinkHealth, now: SystemTime, force: bool) {
+        let Some((newly_dropped, total_protected)) =
+            lock(&self.protected_drops).take_due_with_force(h.dropped_protected, now, force)
+        else {
+            return;
+        };
+        tracing::error!(
+            newly_dropped,
+            total_protected,
+            "health: protected audit record(s) dropped from the audit sink; emailing the admins"
+        );
+        let n = self.protected_drop_notice(newly_dropped, total_protected);
         let (put, taken) = self.notifier.enqueue_and_tell(self.to_admins(n));
         let mut st = lock(&self.protected_drops);
         if put.may_go_later() {

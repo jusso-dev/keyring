@@ -733,25 +733,87 @@ impl Notifier {
         }
     }
 
-    /// Wait up to [`Tuning::shutdown_grace`] for queued, in-flight and polled
-    /// emails to finish without closing the sender, so their `notify.*` audit
-    /// events reach the audit sink before it shuts down while leaving the
-    /// sender open for any final protected-drop health notice emitted during
-    /// sink shutdown.
-    pub async fn drain(&self) {
-        let deadline = Instant::now() + self.settings.tuning.shutdown_grace;
-        loop {
-            let idle = lock(&self.queue).len() == 0
-                && lock(&self.in_flight).is_none()
-                && lock(&self.polling).is_empty();
-            if idle || Instant::now() >= deadline {
-                return;
-            }
-            let wait = deadline
-                .saturating_duration_since(Instant::now())
-                .min(Duration::from_millis(25));
-            tokio::time::sleep(wait).await;
+    /// Send one standalone final health notice after both [`Self::shutdown`]
+    /// and [`AuditSink::shutdown`] have finished (for example, when sink
+    /// shutdown dropped protected audit records), bounded to `limit` (typically
+    /// 5 seconds) so it is never queued behind stuck mail and stays within the
+    /// platform stop budget. Its own `notify.*` audit row is written to
+    /// standard output only because the audit sink has already closed.
+    pub async fn send_final_health<B: EmailBody>(&self, n: Notification<B>, limit: Duration) {
+        if !self.settings.types.contains(&n.kind) {
+            return;
         }
+        let ctx = EmailContext {
+            marking: self.settings.marking,
+            kind: n.kind,
+            item: n.item.as_ref(),
+            link: None,
+            last_of: None,
+        };
+        let Ok(rendered) = n.data.render(&ctx) else {
+            return;
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut to: Vec<Address> = Vec::new();
+        for a in n.to {
+            if !seen.insert(a.mailbox_key()) {
+                continue;
+            }
+            if !self.allowed(&a) {
+                self.counts.not_allowed.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            to.push(a);
+        }
+        if to.is_empty() {
+            return;
+        }
+        let mut body = json!({
+            "senderAddress": self.settings.sender.as_str(),
+            "recipients": {
+                "to": to.iter().map(|a| json!({ "address": a.as_str() })).collect::<Vec<_>>(),
+            },
+            "content": {
+                "subject": subject(n.kind, n.item.as_ref()),
+                "plainText": rendered.text,
+                "html": rendered.html,
+            },
+            "userEngagementTrackingDisabled": true,
+        });
+        if let Some(marking) = self.settings.marking {
+            body["headers"] =
+                json!({"X-Protective-Marking": marking.header(&self.settings.sender)});
+        }
+        let mut job = Job {
+            kind: n.kind,
+            item: n.item.clone(),
+            to: to.clone(),
+            body: serde_json::to_vec(&body).unwrap_or_default(),
+            taken: None,
+            first_try: None,
+        };
+        let ending = match tokio::time::timeout(limit, self.submit(&mut job)).await {
+            Ok(SubmitOutcome::Accepted(_)) => Ending::AcceptedUnknown,
+            Ok(SubmitOutcome::Failed(e)) => e,
+            Ok(SubmitOutcome::Yielded) | Err(_) => {
+                if self.maybe_sent.load(Ordering::Relaxed) {
+                    Ending::GaveUpMaybeSent
+                } else {
+                    Ending::Shutdown
+                }
+            }
+        };
+        let mut ev = AuditEvent::new(ending.action(), ending.outcome());
+        ev.reason_code = ending.code().map(str::to_owned);
+        ev.notify_type = Some(n.kind.as_str());
+        ev.notify_recipient_count = Some(to.len() as u64);
+        if self.settings.audit_recipients {
+            ev.notify_recipients =
+                Some(to.iter().map(Address::as_str).collect::<Vec<_>>().join(","));
+        }
+        // The audit sink is already closed: record to stdout only so the
+        // closed sink does not count this post-shutdown row as dropped.
+        crate::audit::record(ev, None);
     }
 
     /// Send what is queued, for up to [`Tuning::shutdown_grace`], then stop.

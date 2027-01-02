@@ -265,8 +265,9 @@ resource "azurerm_container_app" "this" {
   template {
     min_replicas = var.replicas
     max_replicas = var.replicas
-    # Keyring needs up to 50 seconds to stop: 20 for requests in flight, then
-    # 10 each to read owners for email, send email and send audit events.
+    # Keyring needs up to 55 seconds to stop: 20 for requests in flight, then
+    # 10 each to read owners for email, send email and send audit events, plus
+    # 5 for a final protected-drop alarm.
     termination_grace_period_seconds = 60
 
     container {

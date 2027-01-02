@@ -28,8 +28,9 @@ locals {
     {
       WEBSITES_PORT                       = "3000"
       WEBSITES_ENABLE_APP_SERVICE_STORAGE = "false"
-      # Time to stop before the container is killed: Keyring needs up to 50
-      # seconds to finish requests and send queued email and audit events.
+      # Time to stop before the container is killed: Keyring needs up to 55
+      # seconds to finish requests, send queued email and audit events, and
+      # send any final protected-drop alarm.
       WEBSITES_CONTAINER_STOP_TIME_LIMIT = "60"
       ENTRA_TENANT_ID                    = local.tenant_id
       ENTRA_CLIENT_ID                    = var.client_id
