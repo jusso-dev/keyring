@@ -983,9 +983,9 @@ pub(super) async fn csv(
             .or(access.assignments_unavailable.as_ref())
             .map_or(StatusCode::FORBIDDEN, |u| u.status);
         if status.is_server_error() {
-            crate::audit::end(crate::audit::Outcome::Failed, "");
+            crate::audit::end_if_unnoted(crate::audit::Outcome::Failed, "");
         } else if status == StatusCode::FORBIDDEN {
-            crate::audit::end(crate::audit::Outcome::Denied, "");
+            crate::audit::end_if_unnoted(crate::audit::Outcome::Denied, "");
         }
         let page = AccessPage {
             csv_url: vault_ctx::vault_path(&vault, "/access.csv"),

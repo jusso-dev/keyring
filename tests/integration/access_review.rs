@@ -1214,14 +1214,49 @@ async fn access_review_csv_includes_vault_access_rows_when_no_matching_items() {
     ];
     let (_, csv) = get_csv(&w).await;
     assert!(
-        csv.lines()
-            .any(|l| l.starts_with("kv-test,VAULT ACCESS,") && l.contains(CAROL)),
-        "uncovered keys-only vault role must appear as VAULT ACCESS row: {csv}"
+        csv.lines().any(|l| l.starts_with("kv-test,VAULT ACCESS,")
+            && l.contains(CAROL)
+            && l.contains("keys only")
+            && !l.contains("only only")),
+        "uncovered keys-only vault role must appear cleanly without doubled 'only': {csv}"
     );
     assert!(
         !csv.lines()
             .any(|l| l.starts_with("kv-test,VAULT ACCESS,") && l.contains(ALICE)),
         "already-covered secrets role need not be duplicated as VAULT ACCESS: {csv}"
+    );
+    assert!(csv.lines().all(|l| cells(l).len() == 17));
+
+    // 4. Empty access-policy vault with Secrets: All (no certificates or keys)
+    // emits ONE VAULT ACCESS row naming Secrets: everything (not bare
+    // "everything", and no phantom second row for certificates).
+    let w = support::world().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![vault_row("kv-test", "sub-a", false)];
+    *w.arm.state.diagnostics.lock().unwrap() = Some(settings_to("logs", true));
+    w.arm.state.authz.lock().unwrap().policies.insert(
+        "kv-test".into(),
+        json!([
+            {"tenantId": support::TENANT, "objectId": ALICE, "permissions": {"secrets": ["All"], "keys": [], "certificates": []}},
+            {"tenantId": support::TENANT, "objectId": BOB, "permissions": {"secrets": ["Get", "List"], "keys": ["sign"], "certificates": []}}
+        ]),
+    );
+    let (_, csv) = get_csv(&w).await;
+    let va_rows: Vec<&str> = csv
+        .lines()
+        .filter(|l| l.starts_with("kv-test,VAULT ACCESS,"))
+        .collect();
+    assert_eq!(va_rows.len(), 2, "one VAULT ACCESS row per policy: {csv}");
+    assert!(
+        va_rows
+            .iter()
+            .any(|l| l.contains(&format!("{ALICE}: access policy, Secrets: everything"))),
+        "must name Secrets: everything explicitly: {csv}"
+    );
+    assert!(
+        va_rows.iter().any(|l| l.contains(&format!(
+            "{BOB}: access policy, Secrets: read values, list; Keys: sign"
+        ))),
+        "must combine uncovered kinds in one row per policy: {csv}"
     );
     assert!(csv.lines().all(|l| cells(l).len() == 17));
 }

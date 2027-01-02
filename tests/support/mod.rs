@@ -1820,11 +1820,16 @@ async fn arm_fallback(
                 .filter(|(table, _)| query.contains(&format!("{table}\n")))
                 .map(|(_, status)| status));
         if one_fails == Some(400) {
+            let table = if query.contains("KeyringAudit_CL") {
+                "KeyringAudit_CL"
+            } else {
+                "AZKVAuditLogs"
+            };
             return json_response(
                 StatusCode::BAD_REQUEST,
                 json!({"error": {"code": "BadArgumentError", "message": "x",
                     "innererror": {"code": "SemanticError",
-                        "message": "'where' operator: Failed to resolve table or column expression named 'AZKVAuditLogs'",
+                        "message": format!("'where' operator: Failed to resolve table or column expression named '{table}'"),
                         "innererror": {"code": "SEM0100", "message": "x"}}}}),
             );
         }

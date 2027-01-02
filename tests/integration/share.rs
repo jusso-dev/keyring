@@ -2366,7 +2366,7 @@ async fn my_shares_hides_pim_warning_when_tenant_has_no_pim_licence() {
         "non-P2 tenant should not see a permanent PIM warning: {html}"
     );
     assert!(
-        !html.contains("Shares you made through PIM aren't listed"),
+        !html.contains("Shares you made through PIM aren&#39;t listed"),
         "{html}"
     );
 

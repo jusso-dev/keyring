@@ -276,6 +276,14 @@ struct Queue {
     last_confirmed: Option<SystemTime>,
     /// Wake the sender early (used on startup to probe the sink right away).
     flush_soon: bool,
+    /// True from startup `flush_now()` until the first delivery resolves
+    /// (confirmed by 204 or recorded as a failure). Keeps `reserve()`,
+    /// `degraded()` and `/healthz/audit` in lockstep with no lock-gap race.
+    probe_pending: bool,
+    /// Copy of the startup `settings.applied` row kept until the first HTTP
+    /// 204 confirms the sink, so cold-start 400/404 rejections automatically
+    /// re-probe on backoff and recover once the DCR/table is fixed.
+    startup_probe: Option<Vec<u8>>,
     /// The sender has ended.
     closed: bool,
 }
@@ -399,21 +407,27 @@ impl AuditSink {
         let mut q = lock(&self.queue);
         if !q.closed && !q.rows.is_empty() {
             q.flush_soon = true;
+            if q.last_confirmed.is_none() {
+                q.probe_pending = true;
+                if q.startup_probe.is_none() {
+                    q.startup_probe = q.rows.front().map(|(_, row)| row.clone());
+                }
+            }
             drop(q);
             self.wake.notify_one();
         }
     }
 
+    fn is_degraded_locked(&self, q: &Queue) -> bool {
+        let ever_confirmed = q.last_confirmed.is_some();
+        q.rows.len() + q.reservations >= self.tuning.queue_capacity
+            || (!ever_confirmed && q.probe_pending)
+            || self.degraded_sender(ever_confirmed)
+    }
+
     pub(crate) fn reserve(self: &Arc<Self>) -> Option<Reservation> {
         let mut q = lock(&self.queue);
-        let ever_confirmed = q.last_confirmed.is_some();
-        let startup_probe_pending = !ever_confirmed && (q.in_flight > 0 || q.flush_soon);
-        if q.rows.len() + q.reservations >= self.tuning.queue_capacity
-            || startup_probe_pending
-            || self.degraded_sender(ever_confirmed)
-            || *self.stop.borrow()
-            || self.stop.is_closed()
-        {
+        if self.is_degraded_locked(&q) || *self.stop.borrow() || self.stop.is_closed() {
             return None;
         }
         q.reservations += 1;
@@ -467,14 +481,12 @@ impl AuditSink {
     }
 
     /// True once sending has failed for longer than
-    /// [`Tuning::degraded_after`] with no success since, or immediately if a
-    /// cold-started sink is already failing before any batch has been
-    /// confirmed.
+    /// [`Tuning::degraded_after`] with no success since, while a cold-started
+    /// sink's initial probe is unresolved or has failed (any status, including
+    /// 400/404), or when the queue is full.
     pub fn degraded(&self) -> bool {
         let q = lock(&self.queue);
-        let ever_confirmed = q.last_confirmed.is_some();
-        q.rows.len() + q.reservations >= self.tuning.queue_capacity
-            || self.degraded_sender(ever_confirmed)
+        self.is_degraded_locked(&q)
     }
 
     fn degraded_for(&self) -> Duration {
@@ -487,7 +499,7 @@ impl AuditSink {
     fn degraded_sender(&self, ever_confirmed: bool) -> bool {
         let degraded_for = self.degraded_for();
         lock(&self.failing).is_some_and(|f| {
-            let cold_start_failing = !ever_confirmed && f.retrying;
+            let cold_start_failing = !ever_confirmed;
             let retrying_too_long = f.retrying && f.since.elapsed() >= self.tuning.degraded_after;
             let repeated_rejects = f.last.saturating_duration_since(f.since)
                 >= self.tuning.degraded_after
@@ -499,10 +511,8 @@ impl AuditSink {
     pub fn health(&self) -> Health {
         let c = &self.counts;
         let q = lock(&self.queue);
-        let ever_confirmed = q.last_confirmed.is_some();
         Health {
-            degraded: q.rows.len() + q.reservations >= self.tuning.queue_capacity
-                || self.degraded_sender(ever_confirmed),
+            degraded: self.is_degraded_locked(&q),
             queued: q.rows.len(),
             in_flight: q.in_flight,
             last_confirmed: q.last_confirmed,
@@ -553,21 +563,31 @@ impl AuditSink {
     fn close(&self) -> usize {
         let mut q = lock(&self.queue);
         q.closed = true;
+        q.probe_pending = false;
+        q.startup_probe = None;
         std::mem::take(&mut q.rows).len() + std::mem::take(&mut q.in_flight)
     }
 
     async fn run(self: Arc<Self>, mut stop: watch::Receiver<bool>) {
         let mut retry_not_before: Option<Instant> = None;
+        let mut next_probe: Option<Instant> = None;
+        let mut probe_backoff = self.tuning.backoff_first;
         'outer: loop {
             // On the timer, send everything. When woken by a full batch,
             // send only full batches and leave the rest for the timer.
+            let sleep_for = next_probe.map_or(self.tuning.flush_every, |at| {
+                self.tuning
+                    .flush_every
+                    .min(at.saturating_duration_since(Instant::now()))
+            });
             let timed = tokio::select! {
-                () = tokio::time::sleep(self.tuning.flush_every) => true,
+                () = tokio::time::sleep(sleep_for) => true,
                 () = self.wake.notified() => false,
                 _ = stop.wait_for(|s| *s) => break,
             };
             let flush_soon = std::mem::take(&mut lock(&self.queue).flush_soon);
             let flush_all = timed || flush_soon;
+            let mut delivered_any = false;
             loop {
                 if !flush_all && lock(&self.queue).rows.len() < self.tuning.batch_max {
                     break;
@@ -575,9 +595,51 @@ impl AuditSink {
                 let Some(batch) = self.next_batch() else {
                     break;
                 };
+                delivered_any = true;
                 if let Err(until) = self.deliver(batch, None, &mut stop).await {
                     retry_not_before = until;
                     break 'outer;
+                }
+            }
+            if *stop.borrow() {
+                break;
+            }
+            // If the cold-start probe was rejected (400/404) and no batch has
+            // been confirmed yet, periodically re-probe with the startup row
+            // so the sink recovers automatically once the DCR/table is fixed.
+            let needs_probe = {
+                let q = lock(&self.queue);
+                q.last_confirmed.is_none() && q.startup_probe.is_some()
+            };
+            if !needs_probe {
+                next_probe = None;
+            } else if delivered_any && next_probe.is_none() {
+                next_probe = Some(Instant::now() + probe_backoff);
+                probe_backoff = (probe_backoff * 2).min(self.tuning.backoff_max);
+            } else if next_probe.is_some_and(|at| Instant::now() >= at) {
+                let probe_row = {
+                    let mut q = lock(&self.queue);
+                    if q.last_confirmed.is_none() {
+                        q.startup_probe.clone().inspect(|_| {
+                            q.in_flight = 1;
+                        })
+                    } else {
+                        None
+                    }
+                };
+                if let Some(row) = probe_row {
+                    if let Err(until) = self.deliver(vec![row], None, &mut stop).await {
+                        retry_not_before = until;
+                        break 'outer;
+                    }
+                    if lock(&self.queue).last_confirmed.is_some() {
+                        next_probe = None;
+                    } else {
+                        next_probe = Some(Instant::now() + probe_backoff);
+                        probe_backoff = (probe_backoff * 2).min(self.tuning.backoff_max);
+                    }
+                } else {
+                    next_probe = None;
                 }
             }
             if *stop.borrow() {
@@ -700,6 +762,8 @@ impl AuditSink {
                     let mut q = lock(&self.queue);
                     q.last_confirmed = Some(SystemTime::now());
                     q.in_flight = 0;
+                    q.probe_pending = false;
+                    q.startup_probe = None;
                     self.counts
                         .sent
                         .fetch_add(batch.len() as u64, Ordering::Relaxed);
@@ -707,11 +771,20 @@ impl AuditSink {
                 }
                 Sent::Rejected => {
                     // Track rejected batches without letting a single isolated
-                    // refusal permanently degrade an idle sink: repeated
-                    // rejections spanning `degraded_after` still degrade it,
-                    // and the next accepted batch clears the state.
+                    // refusal permanently degrade an idle sink once established:
+                    // on cold start (before any batch is confirmed) any refusal
+                    // degrades immediately; afterwards repeated rejections
+                    // spanning `degraded_after` degrade it, and the next
+                    // accepted batch clears the state.
                     self.note_failure(false);
-                    self.drop_in_flight(&self.counts.dropped_rejected);
+                    {
+                        let mut q = lock(&self.queue);
+                        q.probe_pending = false;
+                        let dropped = std::mem::take(&mut q.in_flight);
+                        self.counts
+                            .dropped_rejected
+                            .fetch_add(dropped as u64, Ordering::Relaxed);
+                    }
                     return Ok(());
                 }
                 Sent::Retry(after) => {

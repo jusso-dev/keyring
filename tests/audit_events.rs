@@ -1642,5 +1642,65 @@ fn infra_audit_minimise_descriptions_cover_stdout_and_table() {
             !body.contains("HTTPS audit stream") && !body.contains("HTTPS stream"),
             "{name} still implies audit_minimise only affects the HTTPS stream"
         );
+        assert!(
+            body.contains("stdout") && body.contains("KeyringAudit_CL"),
+            "{name} must state that audit_minimise covers both stdout and KeyringAudit_CL"
+        );
     }
+}
+
+#[tokio::test]
+async fn access_csv_preserves_azure_reason_code_in_audit_event() {
+    use support::fault::{Broken, Fault};
+    let capture = Capture::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(keyring::telemetry::filter(
+            tracing_subscriber::filter::LevelFilter::WARN,
+        ))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .event_format(keyring::telemetry::JsonLines)
+                .with_writer(capture.clone()),
+        );
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    // 1. ARM 500 on roleAssignments -> HTTP 502, outcome=failed, preserves Azure reason_code.
+    let w = support::world().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    *w.arm.state.fault.lock().unwrap() = Some(Fault::at(
+        "/providers/Microsoft.Authorization/roleAssignments",
+        Broken::Status(500),
+    ));
+    let res = w.get("/v/kv-test/access.csv").await;
+    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+    let ev = capture.one_event("access.csv ARM 500");
+    assert_eq!(ev["action"], "export.csv", "{ev}");
+    assert_eq!(ev["outcome"], "failed", "{ev}");
+    assert!(
+        ev.get("reason_code")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty()),
+        "must preserve Azure reason_code instead of wiping it: {ev}"
+    );
+
+    // 2. ARM 403 on roleAssignments -> HTTP 403, outcome=denied, preserves AuthorizationFailed.
+    let w = support::world().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    w.arm.state.authz.lock().unwrap().assignments_forbidden = true;
+    let res = w.get("/v/kv-test/access.csv").await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let ev = capture.one_event("access.csv ARM 403");
+    assert_eq!(ev["action"], "export.csv", "{ev}");
+    assert_eq!(ev["outcome"], "denied", "{ev}");
+    assert_eq!(ev["reason_code"], "AuthorizationFailed", "{ev}");
+
+    // 3. Vault not listed in Resource Graph (no Azure error) -> HTTP 403, outcome=denied.
+    let w = support::world().await;
+    w.arm.state.vaults.lock().unwrap().clear();
+    let res = w.get("/v/kv-test/access.csv").await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let ev = capture.one_event("access.csv unlisted vault");
+    assert_eq!(ev["action"], "export.csv", "{ev}");
+    assert_eq!(ev["outcome"], "denied", "{ev}");
 }

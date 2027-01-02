@@ -50,6 +50,14 @@ pub(crate) struct IngestionState {
     pub script: Mutex<VecDeque<(u16, Option<u64>)>>,
     /// Answer every request with this, until cleared.
     pub always: Mutex<Option<u16>>,
+    /// If set, the next ingestion request signals the sender and waits on the
+    /// receiver before answering (for deterministic in-flight probe tests).
+    pub pause: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
     /// Anything that broke the rules: a wrong token, path, header or body.
     pub violations: Mutex<Vec<String>>,
 }
@@ -105,6 +113,11 @@ async fn ingest(
     body: Bytes,
 ) -> Response {
     *s.attempts.lock().unwrap() += 1;
+    let pause = s.pause.lock().unwrap().take();
+    if let Some((entered, release)) = pause {
+        let _ = entered.send(());
+        let _ = release.await;
+    }
     let violation = |why: String| {
         s.violations.lock().unwrap().push(why);
         StatusCode::UNAUTHORIZED.into_response()

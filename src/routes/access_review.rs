@@ -918,16 +918,24 @@ pub(crate) fn to_csv(r: &Report) -> String {
         let has_key = r.rows.iter().any(|row| row.kind == ItemType::Key);
         if !r.access.rbac {
             for p in &r.access.policies {
-                let uncovered: Vec<String> = [
-                    (!has_secret).then_some(ItemType::Secret),
-                    (!has_cert).then_some(ItemType::Certificate),
-                    (!has_key).then_some(ItemType::Key),
-                ]
-                .into_iter()
-                .flatten()
-                .flat_map(|k| policy_texts(p, k))
-                .collect();
-                for text in uncovered {
+                let uncovered: Vec<String> = p
+                    .lines
+                    .iter()
+                    .filter(|(kind, _)| match *kind {
+                        "Secrets" => !has_secret && !has_cert,
+                        "Certificates" => !has_cert,
+                        "Keys" => !has_key && !has_cert,
+                        _ => true,
+                    })
+                    .map(|(kind, perms)| format!("{kind}: {perms}"))
+                    .collect();
+                if !uncovered.is_empty() {
+                    let who = if p.application_id.is_empty() {
+                        p.object_id.clone()
+                    } else {
+                        format!("{} (through app {})", p.object_id, p.application_id)
+                    };
+                    let text = format!("{who}: access policy, {}", uncovered.join("; "));
                     w.status_row(&r.vault, "VAULT ACCESS", &text, CSV_COLUMNS);
                 }
             }
@@ -943,7 +951,7 @@ pub(crate) fn to_csv(r: &Report) -> String {
                 if !covered {
                     let mut text = entry_text(e);
                     if let Some(only) = e.only() {
-                        text.push_str(&format!(", {only} only"));
+                        text.push_str(&format!(", {only}"));
                     }
                     w.status_row(&r.vault, "VAULT ACCESS", &text, CSV_COLUMNS);
                 }

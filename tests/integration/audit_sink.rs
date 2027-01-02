@@ -270,6 +270,10 @@ async fn a_400_drops_the_batch_and_counts_it() {
 #[tokio::test]
 async fn batches_refused_one_after_another_mean_degraded() {
     let r = rig(quick()).await;
+    // Establish the sink first: isolated 400 tolerance applies after cold start.
+    r.sink.enqueue(&event(99));
+    until("baseline confirmed", || r.sink.health().sent == 1).await;
+
     *r.ingest.state.always.lock().unwrap() = Some(400);
     r.sink.enqueue(&event(0));
     until("the drop", || r.sink.health().dropped_rejected == 1).await;
@@ -1727,5 +1731,137 @@ async fn audit_required_fails_closed_immediately_on_cold_start_403() {
     assert!(h_body.starts_with("status=ok\n"), "{h_body}");
     let ok = w.post("/v/kv-test/secrets/db-password/reveal", &[]).await;
     assert_eq!(ok.status(), StatusCode::OK);
+    sink.shutdown().await;
+}
+
+/// On a cold start with `KEYRING_AUDIT_REQUIRED=true`, a permanent rejection
+/// (`400` bad schema/stream or `404` missing DCR) must immediately mark
+/// `/healthz/audit` degraded (503) and refuse reveals, and must automatically
+/// re-probe and recover on its own once the DCR is fixed even with no traffic.
+#[tokio::test]
+async fn audit_required_fails_closed_on_cold_start_400_and_404_and_recovers_automatically() {
+    for bad_status in [400u16, 404u16] {
+        let ingest = ingestion::start().await;
+        *ingest.state.always.lock().unwrap() = Some(bad_status);
+        let identity = support::start_identity().await;
+        let mut settings = sink_settings(&ingest, &identity);
+        settings.push(("KEYRING_AUDIT_REQUIRED", "true".into()));
+        let w = support::world_configured(settings, |c| {
+            c.audit_sink.as_mut().unwrap().tuning = Tuning {
+                flush_every: Duration::from_secs(5),
+                degraded_after: Duration::from_secs(60),
+                backoff_first: Duration::from_millis(40),
+                backoff_max: Duration::from_millis(80),
+                ..Tuning::default()
+            };
+        })
+        .await;
+        w.kv.state.put("db-password", "cold-start-rejected-secret");
+
+        keyring::audit::settings_applied(&w.state);
+        let sink = w.state.audit_sink.as_ref().unwrap();
+        until("rejected on cold start", || {
+            sink.health().dropped_rejected >= 1
+        })
+        .await;
+
+        assert!(
+            sink.degraded(),
+            "status {bad_status} must degrade cold start"
+        );
+        let (h_status, h_body) = health(&w).await;
+        assert_eq!(
+            h_status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "status {bad_status}: {h_body}"
+        );
+        assert!(
+            h_body.starts_with("status=degraded\n"),
+            "status {bad_status}: {h_body}"
+        );
+
+        let res = w.post("/v/kv-test/secrets/db-password/reveal", &[]).await;
+        assert_eq!(
+            res.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{bad_status}"
+        );
+        let html = support::body_text(res).await;
+        assert!(html.contains("Auditing is unavailable"), "{html}");
+        assert!(!html.contains("cold-start-rejected-secret"), "{html}");
+        assert!(w.kv.state.value_reads().is_empty());
+
+        // Fix the DCR without sending any user traffic: the background startup
+        // re-probe must recover the sink automatically.
+        *ingest.state.always.lock().unwrap() = None;
+        until("auto-recovered without traffic", || {
+            !sink.degraded() && sink.health().sent >= 1
+        })
+        .await;
+        let (h_status, h_body) = health(&w).await;
+        assert_eq!(h_status, StatusCode::OK, "status {bad_status}: {h_body}");
+        assert!(
+            h_body.starts_with("status=ok\n"),
+            "status {bad_status}: {h_body}"
+        );
+        let ok = w.post("/v/kv-test/secrets/db-password/reveal", &[]).await;
+        assert_eq!(ok.status(), StatusCode::OK, "{bad_status}");
+        sink.shutdown().await;
+    }
+}
+
+/// While the first startup probe is still in flight, `/healthz/audit` and
+/// `reserve()` agree: health reports `503 status=degraded` and sensitive reads
+/// fail closed until the first HTTP 204 arrives.
+#[tokio::test]
+async fn startup_probe_pending_marks_healthz_degraded_and_refuses_reserve() {
+    let ingest = ingestion::start().await;
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    *ingest.state.pause.lock().unwrap() = Some((entered_tx, release_rx));
+
+    let identity = support::start_identity().await;
+    let mut settings = sink_settings(&ingest, &identity);
+    settings.push(("KEYRING_AUDIT_REQUIRED", "true".into()));
+    let w = support::world_configured(settings, |c| {
+        c.audit_sink.as_mut().unwrap().tuning = Tuning {
+            flush_every: Duration::from_secs(5),
+            degraded_after: Duration::from_secs(60),
+            ..Tuning::default()
+        };
+    })
+    .await;
+    w.kv.state.put("db-password", "pending-probe-secret");
+
+    keyring::audit::settings_applied(&w.state);
+    tokio::time::timeout(Duration::from_secs(5), entered_rx)
+        .await
+        .expect("startup probe entered ingestion")
+        .unwrap();
+
+    let sink = w.state.audit_sink.as_ref().unwrap();
+    assert!(
+        sink.degraded(),
+        "pending startup probe must report degraded"
+    );
+    let (h_status, h_body) = health(&w).await;
+    assert_eq!(h_status, StatusCode::SERVICE_UNAVAILABLE, "{h_body}");
+    assert!(h_body.starts_with("status=degraded\n"), "{h_body}");
+    let res = w.post("/v/kv-test/secrets/db-password/reveal", &[]).await;
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(w.kv.state.value_reads().is_empty());
+
+    // Release the 204 response: both health and reveals flip to ok.
+    let _ = release_tx.send(());
+    until("confirmed", || !sink.degraded() && sink.health().sent >= 1).await;
+    let (h_status, h_body) = health(&w).await;
+    assert_eq!(h_status, StatusCode::OK, "{h_body}");
+    assert!(h_body.starts_with("status=ok\n"), "{h_body}");
+    assert_eq!(
+        w.post("/v/kv-test/secrets/db-password/reveal", &[])
+            .await
+            .status(),
+        StatusCode::OK
+    );
     sink.shutdown().await;
 }

@@ -565,18 +565,27 @@ async fn busy_second_keyring_activity() {
 async fn keyring_activity_handles_missing_table_basic_plan_and_404_workspace() {
     let w = world().await;
 
-    // 1. Missing KeyringAudit_CL table (SEM0100) renders as an empty log with
-    // the "no event at all" notice instead of HTTP 502.
+    // 1. Missing KeyringAudit_CL table (SEM0100 naming KeyringAudit_CL) renders
+    // a dedicated "table not found" state on HTML (never "no event at all") and
+    // returns 404 on CSV instead of a misleading NO EVENTS download.
     *w.arm.state.audit_fail_workspace.lock().unwrap() =
         vec![("/workspaces/law-sentinel".into(), 400)];
     let (status, html) = w.page("/v/kv-test/audit/keyring").await;
     assert_eq!(status, StatusCode::OK, "{html}");
-    assert!(html.contains("The log has no event at all"), "{html}");
+    assert!(
+        html.contains("wasn&#39;t found in this workspace")
+            || html.contains("wasn't found in this workspace"),
+        "{html}"
+    );
+    assert!(!html.contains("The log has no event at all"), "{html}");
     assert!(
         html.contains("or at least 8 characters of an object ID."),
         "filter help must note 8-character OID prefix: {html}"
     );
-    assert!(!html.contains("notice-warn"), "{html}");
+    let csv_res = w.get("/v/kv-test/audit/keyring.csv").await;
+    assert_eq!(csv_res.status(), StatusCode::NOT_FOUND);
+    let csv_body = support::body_text(csv_res).await;
+    assert!(!csv_body.contains("NO EVENTS"), "{csv_body}");
 
     // 2. Basic or Auxiliary table plan (UnsupportedApiQueryValidationError)
     // renders an actionable Analytics-plan notice on HTML and 404 on CSV.

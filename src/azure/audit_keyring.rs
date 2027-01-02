@@ -202,6 +202,25 @@ fn parse(result: QueryResult) -> Read {
     read
 }
 
+/// Log Analytics reported that `KeyringAudit_CL` itself does not exist in the
+/// configured workspace (`SEM0100` naming `KeyringAudit_CL`), distinct from
+/// other semantic errors or a quiet table.
+pub(crate) fn is_missing_keyring_table(e: &AzureError) -> bool {
+    match e {
+        AzureError::Status {
+            status: 400,
+            code,
+            message: Some(message),
+        } => {
+            matches!(code.as_deref(), Some("SEM0100" | "SemanticError"))
+                && message.contains("KeyringAudit_CL")
+                && (message.contains("Failed to resolve table")
+                    || message.contains("could not be found"))
+        }
+        _ => false,
+    }
+}
+
 /// Run the query against the workspace, as the person. `workspace_id` is
 /// the ARM resource ID from `KEYRING_AUDIT_WORKSPACE_ID`.
 pub async fn query(
@@ -211,7 +230,7 @@ pub async fn query(
     workspace_id: &str,
     q: &KeyringQuery,
 ) -> Result<QueryRows<Read>, AzureError> {
-    let result = match super::audit::run_kql(
+    let Some(result) = super::audit::run_kql(
         azure,
         session,
         loganalytics_url,
@@ -219,28 +238,15 @@ pub async fn query(
         q.kql(),
         &q.period.iso(),
     )
-    .await
-    {
-        Ok(Some(r)) => r,
-        Ok(None) => {
-            return Ok(QueryRows {
-                partial: false,
-                rows: Read {
-                    in_table: Some(0),
-                    ..Read::default()
-                },
-            });
-        }
-        Err(e) if super::used_by::is_missing_table(&e) => {
-            return Ok(QueryRows {
-                partial: false,
-                rows: Read {
-                    in_table: Some(0),
-                    ..Read::default()
-                },
-            });
-        }
-        Err(e) => return Err(e),
+    .await?
+    else {
+        return Ok(QueryRows {
+            partial: false,
+            rows: Read {
+                in_table: Some(0),
+                ..Read::default()
+            },
+        });
     };
     let partial = result.error.is_some();
     let rows = parse(result);
@@ -342,5 +348,36 @@ mod tests {
         assert!(r.error.is_some());
         let r: QueryResult = serde_json::from_value(serde_json::json!({"tables": []})).unwrap();
         assert!(r.error.is_none());
+    }
+
+    #[test]
+    fn missing_keyring_table_matches_only_keyring_table_sem0100() {
+        let mk = |code: Option<&str>, msg: &str| AzureError::Status {
+            status: 400,
+            code: code.map(str::to_owned),
+            message: Some(msg.to_owned()),
+        };
+        assert!(is_missing_keyring_table(&mk(
+            Some("SEM0100"),
+            "'where' operator: Failed to resolve table or column expression named 'KeyringAudit_CL'"
+        )));
+        assert!(is_missing_keyring_table(&mk(
+            Some("SemanticError"),
+            "Table 'KeyringAudit_CL' could not be found"
+        )));
+        // Unrelated SEM0100 (different table or bad column) must NOT be treated
+        // as missing KeyringAudit_CL.
+        assert!(!is_missing_keyring_table(&mk(
+            Some("SEM0100"),
+            "'where' operator: Failed to resolve table or column expression named 'AZKVAuditLogs'"
+        )));
+        assert!(!is_missing_keyring_table(&mk(
+            Some("SEM0100"),
+            "Failed to resolve scalar expression named 'BadColumn'"
+        )));
+        assert!(!is_missing_keyring_table(&mk(
+            Some("BadArgumentError"),
+            "Failed to resolve table or column expression named 'KeyringAudit_CL'"
+        )));
     }
 }

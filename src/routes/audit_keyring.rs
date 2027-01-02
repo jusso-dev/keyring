@@ -142,6 +142,8 @@ enum Unavailable {
     Access,
     /// The configured audit workspace wasn't found.
     WorkspaceGone,
+    /// `KeyringAudit_CL` wasn't found in the configured workspace.
+    TableMissing,
     /// `KeyringAudit_CL` is on the Basic or Auxiliary plan.
     TablePlan,
 }
@@ -150,7 +152,7 @@ impl Unavailable {
     fn status(self) -> StatusCode {
         match self {
             Self::Access => StatusCode::FORBIDDEN,
-            Self::WorkspaceGone | Self::TablePlan => StatusCode::NOT_FOUND,
+            Self::WorkspaceGone | Self::TableMissing | Self::TablePlan => StatusCode::NOT_FOUND,
         }
     }
 }
@@ -190,6 +192,10 @@ impl KeyringPage {
 
     fn workspace_gone(&self) -> bool {
         self.unavailable == Some(Unavailable::WorkspaceGone)
+    }
+
+    fn table_missing(&self) -> bool {
+        self.unavailable == Some(Unavailable::TableMissing)
     }
 
     fn table_plan(&self) -> bool {
@@ -272,6 +278,7 @@ async fn load(
         Ok(read) => Ok(Ok(read)),
         Err(AzureError::Status { status: 403, .. }) => Ok(Err(Unavailable::Access)),
         Err(AzureError::Status { status: 404, .. }) => Ok(Err(Unavailable::WorkspaceGone)),
+        Err(e) if audit_keyring::is_missing_keyring_table(&e) => Ok(Err(Unavailable::TableMissing)),
         Err(e) if crate::azure::used_by::is_other_plan(&e) => Ok(Err(Unavailable::TablePlan)),
         Err(e) => Err(e),
     }

@@ -144,6 +144,7 @@ struct ErrorBody {
 #[derive(Deserialize)]
 struct InnerError {
     code: Option<String>,
+    message: Option<String>,
     #[serde(default, rename = "innererror")]
     inner: Option<Box<InnerError>>,
 }
@@ -166,12 +167,35 @@ impl ErrorBody {
         }
         best
     }
+
+    /// Outer and nested `innererror` messages combined for internal matching
+    /// (for example Log Analytics `SEM0100` table resolution errors, which put
+    /// the detail inside `innererror.message`). Never logged or shown to users.
+    fn combined_message(&self) -> Option<String> {
+        let mut parts: Vec<&str> = Vec::new();
+        if let Some(m) = self.message.as_deref().filter(|m| !m.is_empty()) {
+            parts.push(m);
+        }
+        let mut cur = self.inner.as_deref();
+        let mut depth = 0;
+        while let Some(i) = cur {
+            if let Some(m) = i.message.as_deref().filter(|m| !m.is_empty()) {
+                parts.push(m);
+            }
+            cur = i.inner.as_deref();
+            depth += 1;
+            if depth > 8 {
+                break;
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join("\n"))
+    }
 }
 
 /// The error code and message from an Azure error body, if it has one.
 pub fn error_code(body: &[u8]) -> (Option<String>, Option<String>) {
     serde_json::from_slice::<ErrorEnvelope>(body)
-        .map(|e| (e.error.best_code(), e.error.message))
+        .map(|e| (e.error.best_code(), e.error.combined_message()))
         .unwrap_or((None, None))
 }
 
@@ -782,6 +806,14 @@ mod tests {
         let plain = br#"{"error":{"code":"SecretNotFound","message":"m"}}"#;
         assert_eq!(error_code(plain).0.as_deref(), Some("SecretNotFound"));
         assert_eq!(error_code(b"not json"), (None, None));
+        let log_analytics = br#"{"error":{"code":"BadArgumentError","message":"outer","innererror":{"code":"SemanticError","message":"Failed to resolve table 'KeyringAudit_CL'","innererror":{"code":"SEM0100","message":"inner"}}}}"#;
+        let (code, msg) = error_code(log_analytics);
+        assert_eq!(code.as_deref(), Some("SEM0100"));
+        assert!(
+            msg.as_deref()
+                .is_some_and(|m| m.contains("KeyringAudit_CL")),
+            "{msg:?}"
+        );
     }
 
     #[test]

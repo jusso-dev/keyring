@@ -55,6 +55,11 @@
   <p><strong>Keyring's audit workspace wasn't found.</strong></p>
   <p class="hint"><strong>What to ask for:</strong> ask your admin to check <code>KEYRING_AUDIT_WORKSPACE_ID</code> points at a Log Analytics workspace that exists.</p>
 </div>
+{% elif self.table_missing() %}
+<div class="empty-state">
+  <p><strong>Keyring's audit table (KeyringAudit_CL) wasn't found in this workspace.</strong></p>
+  <p class="hint"><strong>What to ask for:</strong> ask your admin to check <code>KEYRING_AUDIT_WORKSPACE_ID</code> points at the workspace where the audit sink created <code>KeyringAudit_CL</code>, and that the audit sink deployment succeeded.</p>
+</div>
 {% elif self.table_plan() %}
 <div class="empty-state">
   <p><strong>Keyring's audit table (KeyringAudit_CL) is on a plan that Keyring can't query.</strong></p>
