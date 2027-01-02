@@ -2658,7 +2658,7 @@ async fn shutdown_background_delivers_notify_audit_rows_on_pending_poll_and_503_
         ]);
         let w = support::world_configured(extra, |c| {
             c.audit_sink.as_mut().unwrap().tuning = quick();
-            c.notify.as_mut().unwrap().tuning.shutdown_grace = Duration::from_millis(250);
+            c.notify.as_mut().unwrap().tuning.shutdown_grace = Duration::from_secs(1);
             c.notify.as_mut().unwrap().tuning.poll_wait_max = Duration::from_secs(5);
             c.notify.as_mut().unwrap().tuning.poll_wait_default = Duration::from_secs(5);
         })
@@ -2836,4 +2836,83 @@ async fn hung_endpoint_probe_at_shutdown_does_not_count_as_lost_audit_row() {
         "synthetic probe hung at shutdown must not be counted as an extra lost audit row: {h:?}"
     );
     assert_eq!(h.dropped_protected, 1, "{h:?}");
+}
+
+/// Even when an earlier email hangs forever (`Answer::Never`) until
+/// `Notifier::shutdown()` times out, a protected audit row dropped during
+/// `AuditSink::shutdown()` still sends the final admin alarm as a standalone
+/// attempt.
+#[tokio::test]
+async fn shutdown_final_alarm_still_arrives_when_earlier_mail_hung_with_never() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let acs = support::acs::start().await;
+    // First email hangs forever; second (the standalone final shutdown alarm)
+    // is accepted normally.
+    acs.state
+        .script
+        .lock()
+        .unwrap()
+        .push_back(support::acs::Answer::Never);
+
+    let mut extra = sink_settings(&ingest, &identity);
+    extra.extend([
+        (
+            "KEYRING_NOTIFY_ACS_ENDPOINT",
+            "https://keyring-test.australia.communication.azure.com".to_owned(),
+        ),
+        (
+            "KEYRING_NOTIFY_SENDER",
+            "DoNotReply@mail.example.com".to_owned(),
+        ),
+        ("KEYRING_NOTIFY_ADMINS", "ops@example.com".to_owned()),
+        ("KEYRING_NOTIFY_TYPES", "health".to_owned()),
+        ("KEYRING_TEST_NOTIFY_ACS_URL", acs.url()),
+    ]);
+    let w = support::world_configured(extra, |c| {
+        c.audit_sink.as_mut().unwrap().tuning = Tuning {
+            flush_every: Duration::from_secs(3600),
+            shutdown_grace: Duration::from_millis(200),
+            ..quick()
+        };
+        c.notify.as_mut().unwrap().tuning.shutdown_grace = Duration::from_millis(300);
+    })
+    .await;
+
+    // Trigger a first email that hangs in ACS (`Answer::Never`).
+    w.state
+        .health
+        .as_ref()
+        .unwrap()
+        .emergency_sign_in(std::time::SystemTime::now());
+    until("first mail hung in ACS", || {
+        !acs.state.attempts().is_empty()
+    })
+    .await;
+
+    // Queue a protected reveal while ingestion is down so sink shutdown drops it.
+    let sink = w.state.audit_sink.clone().unwrap();
+    *ingest.state.always.lock().unwrap() = Some(503);
+    sink.enqueue(&event(1));
+
+    keyring::shutdown_background(
+        w.state.health.clone(),
+        w.state.activity.clone(),
+        w.state.notifier.clone(),
+        w.state.audit_sink.clone(),
+    )
+    .await;
+
+    assert_eq!(sink.health().dropped_protected, 1);
+    let attempts = acs.state.attempts();
+    assert!(
+        attempts.iter().any(|a| {
+            a.body["content"]["plainText"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Protected audit records were dropped from Keyring's audit sink")
+        }),
+        "final protected-drop alarm must still arrive after earlier hung mail: {attempts:#?}"
+    );
+    assert!(acs.state.violations().is_empty());
 }

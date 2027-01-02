@@ -741,6 +741,10 @@ impl Notifier {
     /// standard output only because the audit sink has already closed.
     pub async fn send_final_health<B: EmailBody>(&self, n: Notification<B>, limit: Duration) {
         if !self.settings.types.contains(&n.kind) {
+            tracing::warn!(
+                notify_type = n.kind.as_str(),
+                "notify: final shutdown health alarm not sent because this notice type is disabled"
+            );
             return;
         }
         let ctx = EmailContext {
@@ -751,6 +755,10 @@ impl Notifier {
             last_of: None,
         };
         let Ok(rendered) = n.data.render(&ctx) else {
+            tracing::warn!(
+                notify_type = n.kind.as_str(),
+                "notify: final shutdown health alarm could not be rendered; nobody was emailed"
+            );
             return;
         };
         let mut seen = std::collections::HashSet::new();
@@ -766,6 +774,10 @@ impl Notifier {
             to.push(a);
         }
         if to.is_empty() {
+            tracing::warn!(
+                notify_type = n.kind.as_str(),
+                "notify: final shutdown health alarm not sent because no allowed admin recipient is configured (check KEYRING_NOTIFY_ADMINS and KEYRING_NOTIFY_ALLOWED_DOMAINS)"
+            );
             return;
         }
         let mut body = json!({
