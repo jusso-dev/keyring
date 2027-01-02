@@ -149,6 +149,7 @@ define_actions! {
     ExportCsv => ("export.csv", "Download CSV"),
     VaultSelect => ("settings.vault.set", "Select a vault"),
     SettingsApplied => ("settings.applied", "Apply installation settings"),
+    AuditSinkProbe => ("audit.sink_probe", "Audit sink probe"),
     NotifySent => ("notify.sent", "Send email"),
     NotifyFailed => ("notify.failed", "Send email (not sent)"),
     NotifyWebhook => ("notify.webhook", "Event Grid delivery"),
@@ -207,6 +208,7 @@ impl Action {
             | Self::ExportCsv
             | Self::VaultSelect
             | Self::SettingsApplied
+            | Self::AuditSinkProbe
             | Self::RequestRefused
             | Self::NotifySent
             | Self::NotifyFailed
@@ -405,7 +407,10 @@ impl AuditEvent {
 
     pub fn actor_kind(&self) -> &'static str {
         match self.action {
-            Action::SettingsApplied | Action::NotifySent | Action::NotifyFailed => "service",
+            Action::SettingsApplied
+            | Action::AuditSinkProbe
+            | Action::NotifySent
+            | Action::NotifyFailed => "service",
             Action::NotifyWebhook if self.outcome == Outcome::Success => "service",
             _ if self.actor_oid.is_some() || self.session_ref.is_some() => "user",
             _ => "unknown",

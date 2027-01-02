@@ -2207,3 +2207,146 @@ async fn failing_waits_for_full_batch_settlement_and_dropped_reveal_alarms_immed
     sink.shutdown().await;
     w.state.notifier.as_ref().unwrap().shutdown().await;
 }
+
+/// A collection rule that refuses only rows carrying reveal columns (while
+/// accepting sign-in rows or nearly empty rows) must NOT treat the reveal as
+/// poisonous: the endpoint check uses a reveal-shaped `audit.sink_probe` row,
+/// so the broken rule refuses the probe too, drops nothing, degrades, and
+/// closes `KEYRING_AUDIT_REQUIRED=true` reveals until fixed.
+#[tokio::test]
+async fn rule_refusing_only_reveal_columns_closes_audit_required_without_dropping() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = sink_world(&ingest, &identity, true).await;
+    w.kv.state.put("db-password", "reveal-rule-secret");
+    let sink = w.state.audit_sink.clone().unwrap();
+
+    // Establish the sink with a non-reveal event first.
+    let mut baseline = AuditEvent::new(Action::SessionSignIn, Outcome::Success);
+    baseline.actor_oid = Some(OID_A.into());
+    sink.enqueue(&baseline);
+    until("baseline confirmed", || sink.health().sent == 1).await;
+
+    // Broken / outdated DCR: refuses any row carrying reveal-specific columns
+    // (Vault / ItemName / ItemVersion / KvRequestId / Reason / Ticket), while
+    // accepting plain sign-in rows or nearly empty rows.
+    *ingest.state.reject_if.lock().unwrap() = Some(Box::new(|rows| {
+        rows.iter()
+            .any(|row| {
+                row.get("Vault").is_some()
+                    || row.get("ItemName").is_some()
+                    || row.get("ItemVersion").is_some()
+                    || row.get("KvRequestId").is_some()
+                    || row.get("Reason").is_some()
+                    || row.get("Ticket").is_some()
+            })
+            .then_some(400)
+    }));
+
+    // Enqueue a full reveal row followed by a plain sign-in row (rows[1]).
+    let mut rev = AuditEvent::new(Action::SecretReveal, Outcome::Success);
+    rev.actor_oid = Some(OID_A.into());
+    rev.actor_tid = Some(support::TENANT.into());
+    rev.actor_upn = Some("ana@example.com".into());
+    rev.session_ref = Some("sess-1".into());
+    rev.client_ip = Some("192.0.2.10".into());
+    rev.user_agent = Some("test-browser".into());
+    rev.vault = Some("kv-test".into());
+    rev.item_kind = Some("secret");
+    rev.item_name = Some("db-password".into());
+    rev.item_version = Some("v1".into());
+    rev.kv_request_id = Some("00000000-0000-4000-8000-0000000000aa".into());
+    rev.reason = Some("incident check".into());
+    rev.ticket = Some("INC-42".into());
+    let mut sign_in = AuditEvent::new(Action::SessionSignIn, Outcome::Success);
+    sign_in.actor_oid = Some(OID_B.into());
+    sink.enqueue(&rev);
+    sink.enqueue(&sign_in);
+
+    // Must degrade and close required auditing with ZERO drops.
+    until("degraded without dropping reveal", || {
+        sink.degraded() || sink.health().dropped_rejected > 0
+    })
+    .await;
+    assert_eq!(
+        sink.health().dropped_rejected,
+        0,
+        "reveal must not be dropped when rule refuses reveal columns"
+    );
+    assert_eq!(sink.health().dropped_protected, 0);
+    assert!(sink.degraded());
+
+    let blocked = w.post("/v/kv-test/secrets/db-password/reveal", &[]).await;
+    assert_eq!(blocked.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(w.kv.state.value_reads().is_empty());
+
+    // Once the rule is fixed, every queued event arrives cleanly.
+    *ingest.state.reject_if.lock().unwrap() = None;
+    until("all queued rows delivered after rule fix", || {
+        !sink.degraded() && sink.health().sent >= 4
+    })
+    .await;
+    assert_eq!(sink.health().dropped_rejected, 0);
+    assert_eq!(sink.health().dropped_protected, 0);
+    assert!(
+        ingest
+            .state
+            .rows()
+            .iter()
+            .any(|row| row["Action"] == "secret.reveal" && row["ItemName"] == "db-password")
+    );
+    sink.shutdown().await;
+}
+
+/// If a short outage ends while the endpoint check is retrying (400, 400, 503,
+/// then 204), the sink must re-try `rows[0]` alone once more before dropping
+/// it, so a good reveal is never lost.
+#[tokio::test]
+async fn outage_ending_during_endpoint_check_does_not_drop_a_good_reveal() {
+    let r = rig(quick()).await;
+    r.sink.enqueue(&event(999));
+    until("baseline confirmed", || r.sink.health().sent == 1).await;
+
+    r.ingest
+        .state
+        .script
+        .lock()
+        .unwrap()
+        .extend([(400, None), (400, None), (503, None)]);
+    r.sink.enqueue(&event(0));
+    until("row settled", || {
+        r.sink.health().sent == 2 || r.sink.health().dropped_rejected > 0
+    })
+    .await;
+    assert_eq!(
+        r.sink.health().dropped_rejected,
+        0,
+        "good reveal must not be dropped when outage ended during endpoint check"
+    );
+    assert_eq!(r.sink.health().dropped_protected, 0);
+    assert_eq!(r.sink.health().sent, 2);
+    assert!(
+        r.ingest
+            .state
+            .rows()
+            .iter()
+            .any(|row| row["Action"] == "secret.reveal" && row["ItemName"] == "item-0")
+    );
+    assert!(
+        r.ingest
+            .state
+            .rows()
+            .iter()
+            .any(|row| row["Action"] == "audit.sink_probe"),
+        "endpoint probe must use its own audit.sink_probe action name"
+    );
+    assert!(
+        !r.ingest
+            .state
+            .rows()
+            .iter()
+            .any(|row| row["Action"] == "settings.applied"),
+        "endpoint probe must not masquerade as settings.applied"
+    );
+    r.sink.shutdown().await;
+}

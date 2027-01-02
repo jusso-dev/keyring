@@ -554,6 +554,7 @@ fn every_action_has_an_event_type_or_is_known_not_to() {
             "key.recover",
             "access.request",
             "request.refused",
+            "audit.sink_probe",
             "notify.sent",
             "notify.failed",
             "notify.webhook",

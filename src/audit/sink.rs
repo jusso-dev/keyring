@@ -18,15 +18,16 @@
 //!   any other 4xx (such as 400, 404 or 413) or a redirect refuses a batch,
 //!   the whole batch is put back on the queue: Keyring probes with the first
 //!   row, then sends the rest while halving any sub-batch refused again. A
-//!   single row is dropped and counted only if it is refused alone while the
-//!   endpoint accepts another row (the next queued row, or a fresh harmless
-//!   probe row on an idle site). `failing` stays set until the refused batch
-//!   is settled. Dropping a reserved or sensitive record increments
-//!   `dropped_protected`, logs at `error` and triggers an immediate health
-//!   email. The sink is degraded once failures have gone on for
-//!   [`Tuning::degraded_after`] with no settlement. The queue is
-//!   bounded. Reserved rows survive queue pressure; ordinary rows may be evicted. Every event has already
-//!   gone to standard output, so the platform's console log still has it.
+//!   single row is dropped and counted only if it is refused alone repeatedly,
+//!   a reveal-shaped `audit.sink_probe` row is accepted with HTTP 204, and the
+//!   row is then refused alone once more (never judged by `rows[1]`). `failing`
+//!   stays set until the refused batch is settled. Dropping a reserved or
+//!   sensitive record increments `dropped_protected`, logs at `error` and
+//!   triggers an immediate health email. The sink is degraded once failures
+//!   have gone on for [`Tuning::degraded_after`] with no settlement. The queue
+//!   is bounded. Reserved rows survive queue pressure; ordinary rows may be
+//!   evicted. Every event has already gone to standard output, so the
+//!   platform's console log still has it.
 //! - **Shutdown.** [`AuditSink::shutdown`] sends what is queued, for up to
 //!   [`Tuning::shutdown_grace`].
 //!
@@ -249,9 +250,9 @@ fn encode(ev: &AuditEvent, writer: &str, minimise: bool) -> Vec<u8> {
     .unwrap_or_default()
 }
 
-/// Consecutive single-row refusals before sending an endpoint check (next real
-/// row if queued, or a fresh harmless probe row on an idle site) to tell a
-/// poison row apart from a broken collection rule.
+/// Consecutive single-row refusals before sending a reveal-shaped
+/// `audit.sink_probe` row to tell a poison row apart from a broken collection
+/// rule.
 const SINGLE_ROW_RETRIES: u32 = 2;
 
 /// High-value audit actions whose loss from the sink raises an immediate alarm
@@ -308,6 +309,21 @@ struct QueuedRow {
     bytes: Vec<u8>,
 }
 
+/// Stage of single-row poison isolation during rejection recovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProbeStage {
+    /// Normal recovery / halving: send `rows[0..send_limit]`.
+    Normal,
+    /// `rows[0]` was refused alone `SINGLE_ROW_RETRIES` times; next call sends
+    /// a reveal-shaped `audit.sink_probe` row to check whether the rule accepts
+    /// reveal-shaped rows.
+    CheckEndpoint,
+    /// The reveal-shaped probe got HTTP 204; send `rows[0]` alone once more
+    /// immediately before concluding it is poisonous, so an outage that ended
+    /// during the check never drops a good row.
+    RetestFront,
+}
+
 /// State while settling a refused batch without throwing away good rows.
 #[derive(Debug, Clone, Copy)]
 struct RejectionRecovery {
@@ -322,9 +338,8 @@ struct RejectionRecovery {
     halved_size: usize,
     /// Consecutive refusals of the current front row when sent alone.
     single_refusals: u32,
-    /// True once `rows[1]` was already tried as an endpoint check and also
-    /// refused, so the next check uses a fresh harmless probe row.
-    tried_second: bool,
+    /// Poison-isolation probe stage for `rows[0]`.
+    stage: ProbeStage,
 }
 
 /// The running sink. Shared by the app state and the session store.
@@ -439,12 +454,13 @@ enum Delivery {
 enum BatchKind {
     Normal,
     Recovery,
-    /// Probing endpoint health while `Queue::rows[0]` is suspected poison:
-    /// sends `rows[1]` (if queued, `synthetic = false`) or a fresh harmless
-    /// probe row (`synthetic = true`).
-    EndpointCheck {
-        synthetic: bool,
-    },
+    /// Probing endpoint health with a reveal-shaped `audit.sink_probe` row
+    /// while `Queue::rows[0]` is suspected poison (never `rows[1]`).
+    EndpointCheck,
+    /// Re-trying `Queue::rows[0]` alone once more right after `EndpointCheck`
+    /// got HTTP 204, so an outage that ended during the check never drops a
+    /// good row.
+    RetestFront,
 }
 
 impl AuditSink {
@@ -629,11 +645,27 @@ impl AuditSink {
         );
     }
 
-    /// Build a fresh harmless schema-v1 row to probe an idle endpoint when a
-    /// single queued row has been refused repeatedly.
+    /// Build a fresh harmless `audit.sink_probe` row that fills every column a
+    /// `secret.reveal` event fills (respecting `self.minimise`), so a broken
+    /// or outdated collection rule that refuses reveal columns also refuses
+    /// the probe rather than dropping real reveal records.
     fn fresh_probe_row(&self) -> QueuedRow {
-        let mut ev = AuditEvent::new(super::Action::SettingsApplied, super::Outcome::Success);
-        ev.target = Some("audit_sink_probe".into());
+        let mut ev = AuditEvent::new(super::Action::AuditSinkProbe, super::Outcome::Success);
+        ev.target = Some("audit.sink_probe".into());
+        ev.reason_code = Some("audit_sink_probe".into());
+        ev.actor_oid = Some("00000000-0000-0000-0000-000000000000".into());
+        ev.actor_tid = Some("00000000-0000-0000-0000-000000000000".into());
+        ev.actor_upn = Some("audit-sink-probe@invalid".into());
+        ev.session_ref = Some("audit-sink-probe".into());
+        ev.client_ip = Some("0.0.0.0".into());
+        ev.user_agent = Some("keyring-audit-sink-probe".into());
+        ev.vault = Some("audit-sink-probe".into());
+        ev.item_kind = Some("secret");
+        ev.item_name = Some("audit-sink-probe".into());
+        ev.item_version = Some("00000000000000000000000000000000".into());
+        ev.kv_request_id = Some("00000000-0000-0000-0000-000000000000".into());
+        ev.reason = Some("audit sink probe".into());
+        ev.ticket = Some("PROBE-0".into());
         QueuedRow {
             reserved: false,
             alarm_on_drop: false,
@@ -805,29 +837,34 @@ impl AuditSink {
     /// send is dropped and counted once.
     fn next_batch(&self, shutting_down: bool) -> Option<(Vec<QueuedRow>, BatchKind)> {
         let mut q = lock(&self.queue);
-        if !shutting_down
-            && let Some(rec) = q.recovery
-            && rec.send_limit == 1
-            && rec.single_refusals >= SINGLE_ROW_RETRIES
-        {
-            if !rec.tried_second && q.rows.len() > 1 {
-                let row = q.rows.remove(1).expect("second row exists");
-                q.in_flight = 1;
-                return Some((vec![row], BatchKind::EndpointCheck { synthetic: false }));
+        if !shutting_down && let Some(rec) = q.recovery {
+            match rec.stage {
+                ProbeStage::CheckEndpoint => {
+                    if !q.rows.is_empty() {
+                        let probe = self.fresh_probe_row();
+                        q.in_flight = 1;
+                        return Some((vec![probe], BatchKind::EndpointCheck));
+                    }
+                    q.recovery = None;
+                }
+                ProbeStage::RetestFront => {
+                    if q.rows.is_empty() {
+                        q.recovery = None;
+                    }
+                }
+                ProbeStage::Normal => {}
             }
-            if !q.rows.is_empty() {
-                let probe = self.fresh_probe_row();
-                q.in_flight = 1;
-                return Some((vec![probe], BatchKind::EndpointCheck { synthetic: true }));
-            }
-            q.recovery = None;
         }
 
         let (kind, limit) = if !shutting_down && let Some(rec) = q.recovery {
-            (
-                BatchKind::Recovery,
-                rec.send_limit.min(rec.unsettled.max(1)).max(1),
-            )
+            if rec.stage == ProbeStage::RetestFront {
+                (BatchKind::RetestFront, 1)
+            } else {
+                (
+                    BatchKind::Recovery,
+                    rec.send_limit.min(rec.unsettled.max(1)).max(1),
+                )
+            }
         } else {
             (BatchKind::Normal, self.tuning.batch_max)
         };
@@ -926,7 +963,7 @@ impl AuditSink {
                                     .fetch_add(batch.len() as u64, Ordering::Relaxed);
                                 clear_failing = q.recovery.is_none();
                             }
-                            BatchKind::Recovery => {
+                            BatchKind::Recovery | BatchKind::RetestFront => {
                                 let delivered = batch.len();
                                 self.counts
                                     .sent
@@ -934,51 +971,31 @@ impl AuditSink {
                                 if let Some(rec) = q.recovery.as_mut() {
                                     rec.unsettled = rec.unsettled.saturating_sub(delivered);
                                     rec.single_refusals = 0;
-                                    rec.tried_second = false;
+                                    rec.stage = ProbeStage::Normal;
                                     if rec.unsettled == 0 {
                                         q.recovery = None;
                                         clear_failing = true;
                                     } else if delivered == 1 && rec.send_limit == 1 {
-                                        // First-row probe succeeded: advance to
-                                        // the halved batch size for the rest.
+                                        // First-row probe or retest succeeded:
+                                        // advance to the halved batch size for
+                                        // the rest.
                                         rec.send_limit = rec.halved_size.max(1);
                                     }
                                 } else {
                                     clear_failing = true;
                                 }
                             }
-                            BatchKind::EndpointCheck { synthetic } => {
-                                // Endpoint accepted another valid row: rows[0]
-                                // is proven to be a poison row refused alone.
-                                // Drop it once and immediately settle the rest.
-                                if !synthetic {
-                                    self.counts.sent.fetch_add(1, Ordering::Relaxed);
-                                }
-                                if let Some(poison) = q.rows.pop_front() {
-                                    self.counts.dropped_rejected.fetch_add(1, Ordering::Relaxed);
-                                    if poison.alarm_on_drop {
-                                        self.note_protected_drops(1, "rejected_alone");
-                                    } else {
-                                        tracing::warn!(
-                                            "audit sink: dropped one permanently refused audit event after endpoint check succeeded"
-                                        );
-                                    }
-                                }
-                                // Send any queued rows behind the dropped row at once.
-                                if !q.rows.is_empty() {
-                                    q.flush_soon = true;
-                                }
-                                let settled = 1 + usize::from(!synthetic);
-                                if let Some(rec) = q.recovery.as_mut() {
-                                    rec.unsettled = rec.unsettled.saturating_sub(settled);
-                                    rec.single_refusals = 0;
-                                    rec.tried_second = false;
-                                    if rec.unsettled == 0 {
-                                        q.recovery = None;
-                                        clear_failing = true;
-                                    } else {
-                                        rec.send_limit = rec.halved_size.max(1);
-                                    }
+                            BatchKind::EndpointCheck => {
+                                // The reveal-shaped probe succeeded: re-try
+                                // rows[0] alone once more immediately before
+                                // dropping it, so an outage that ended during
+                                // the check never drops a good row.
+                                if q.rows.is_empty() {
+                                    q.recovery = None;
+                                    clear_failing = true;
+                                } else if let Some(rec) = q.recovery.as_mut() {
+                                    rec.stage = ProbeStage::RetestFront;
+                                    rec.send_limit = 1;
                                 } else {
                                     clear_failing = true;
                                 }
@@ -988,94 +1005,131 @@ impl AuditSink {
                     if clear_failing {
                         *lock(&self.failing) = None;
                     }
+                    if matches!(kind, BatchKind::EndpointCheck) && !clear_failing {
+                        return Ok(Delivery::ProbeEndpoint);
+                    }
                     return Ok(Delivery::Ok);
                 }
                 Sent::Rejected => {
                     // Never drop good rows from a refused batch: put the whole
                     // batch back, probe its first row, and halve any sub-batch
-                    // refused again. Only a single row refused alone while the
-                    // endpoint accepts another row is isolated and dropped.
+                    // refused again. Only a single row refused alone both
+                    // before and immediately after an accepted reveal-shaped
+                    // `audit.sink_probe` is isolated and dropped.
                     self.note_failure();
-                    let mut q = lock(&self.queue);
-                    q.probe_pending = false;
-                    q.in_flight = 0;
-                    if deadline.is_some() {
-                        if !matches!(kind, BatchKind::EndpointCheck { synthetic: true }) {
-                            self.counts
-                                .dropped_rejected
-                                .fetch_add(batch.len() as u64, Ordering::Relaxed);
-                            let protected = batch.iter().filter(|r| r.alarm_on_drop).count() as u64;
-                            self.note_protected_drops(protected, "rejected_at_shutdown");
-                        }
-                        return Ok(Delivery::Rejected);
-                    }
-                    match kind {
-                        BatchKind::EndpointCheck { synthetic } => {
-                            if !synthetic {
-                                // Put rows[1] back and immediately check with a
-                                // fresh harmless probe row in case rows[1] was
-                                // also malformed on a healthy endpoint.
-                                for row in batch.into_iter().rev() {
-                                    let pos = 1.min(q.rows.len());
-                                    q.rows.insert(pos, row);
+                    let mut clear_failing = false;
+                    let outcome = {
+                        let mut q = lock(&self.queue);
+                        q.probe_pending = false;
+                        q.in_flight = 0;
+                        if deadline.is_some() {
+                            if !matches!(kind, BatchKind::EndpointCheck) {
+                                self.counts
+                                    .dropped_rejected
+                                    .fetch_add(batch.len() as u64, Ordering::Relaxed);
+                                let protected =
+                                    batch.iter().filter(|r| r.alarm_on_drop).count() as u64;
+                                self.note_protected_drops(protected, "rejected_at_shutdown");
+                            }
+                            Delivery::Rejected
+                        } else {
+                            match kind {
+                                BatchKind::EndpointCheck => {
+                                    // Even the reveal-shaped probe was refused:
+                                    // the endpoint or collection rule is broken,
+                                    // not rows[0]. Drop nothing and stay failing.
+                                    if let Some(rec) = q.recovery.as_mut() {
+                                        rec.single_refusals = 0;
+                                        rec.stage = ProbeStage::Normal;
+                                        rec.send_limit = 1;
+                                    }
+                                    Delivery::Rejected
                                 }
-                                if let Some(rec) = q.recovery.as_mut() {
-                                    rec.tried_second = true;
-                                    rec.send_limit = 1;
+                                BatchKind::RetestFront => {
+                                    // Endpoint just accepted a reveal-shaped
+                                    // probe AND refused this row alone again:
+                                    // drop it once and immediately send the rest.
+                                    for poison in batch {
+                                        self.counts
+                                            .dropped_rejected
+                                            .fetch_add(1, Ordering::Relaxed);
+                                        if poison.alarm_on_drop {
+                                            self.note_protected_drops(1, "rejected_alone");
+                                        } else {
+                                            tracing::warn!(
+                                                "audit sink: dropped one permanently refused audit event after reveal-shaped probe succeeded and retest failed"
+                                            );
+                                        }
+                                    }
+                                    if !q.rows.is_empty() {
+                                        q.flush_soon = true;
+                                    }
+                                    if let Some(rec) = q.recovery.as_mut() {
+                                        rec.unsettled = rec.unsettled.saturating_sub(1);
+                                        rec.single_refusals = 0;
+                                        rec.stage = ProbeStage::Normal;
+                                        if rec.unsettled == 0 {
+                                            q.recovery = None;
+                                            clear_failing = true;
+                                        } else {
+                                            rec.send_limit = rec.halved_size.max(1);
+                                        }
+                                    } else {
+                                        clear_failing = true;
+                                    }
+                                    Delivery::ProbeEndpoint
                                 }
-                                return Ok(Delivery::ProbeEndpoint);
+                                BatchKind::Normal => {
+                                    let n = batch.len();
+                                    for row in batch.into_iter().rev() {
+                                        q.rows.push_front(row);
+                                    }
+                                    q.recovery = Some(RejectionRecovery {
+                                        unsettled: n,
+                                        send_limit: 1,
+                                        halved_size: (n / 2).max(1),
+                                        single_refusals: u32::from(n == 1),
+                                        stage: ProbeStage::Normal,
+                                    });
+                                    Delivery::Rejected
+                                }
+                                BatchKind::Recovery => {
+                                    let n = batch.len();
+                                    for row in batch.into_iter().rev() {
+                                        q.rows.push_front(row);
+                                    }
+                                    let rec = q.recovery.get_or_insert(RejectionRecovery {
+                                        unsettled: n,
+                                        send_limit: 1,
+                                        halved_size: (n / 2).max(1),
+                                        single_refusals: 0,
+                                        stage: ProbeStage::Normal,
+                                    });
+                                    if n > 1 {
+                                        let halved = (n / 2).max(1);
+                                        rec.halved_size = halved;
+                                        rec.send_limit = halved;
+                                        rec.single_refusals = 0;
+                                        rec.stage = ProbeStage::Normal;
+                                        Delivery::Halved
+                                    } else {
+                                        rec.send_limit = 1;
+                                        rec.single_refusals = rec.single_refusals.saturating_add(1);
+                                        if rec.single_refusals >= SINGLE_ROW_RETRIES {
+                                            rec.stage = ProbeStage::CheckEndpoint;
+                                            Delivery::ProbeEndpoint
+                                        } else {
+                                            Delivery::Rejected
+                                        }
+                                    }
+                                }
                             }
-                            // Even a fresh harmless probe row was refused: the
-                            // endpoint or DCR itself is broken, not rows[0].
-                            if let Some(rec) = q.recovery.as_mut() {
-                                rec.single_refusals = 0;
-                                rec.tried_second = false;
-                                rec.send_limit = 1;
-                            }
-                            return Ok(Delivery::Rejected);
                         }
-                        BatchKind::Normal => {
-                            let n = batch.len();
-                            for row in batch.into_iter().rev() {
-                                q.rows.push_front(row);
-                            }
-                            q.recovery = Some(RejectionRecovery {
-                                unsettled: n,
-                                send_limit: 1,
-                                halved_size: (n / 2).max(1),
-                                single_refusals: u32::from(n == 1),
-                                tried_second: false,
-                            });
-                            return Ok(Delivery::Rejected);
-                        }
-                        BatchKind::Recovery => {
-                            let n = batch.len();
-                            for row in batch.into_iter().rev() {
-                                q.rows.push_front(row);
-                            }
-                            let rec = q.recovery.get_or_insert(RejectionRecovery {
-                                unsettled: n,
-                                send_limit: 1,
-                                halved_size: (n / 2).max(1),
-                                single_refusals: 0,
-                                tried_second: false,
-                            });
-                            if n > 1 {
-                                let halved = (n / 2).max(1);
-                                rec.halved_size = halved;
-                                rec.send_limit = halved;
-                                rec.single_refusals = 0;
-                                rec.tried_second = false;
-                                return Ok(Delivery::Halved);
-                            }
-                            rec.send_limit = 1;
-                            rec.single_refusals = rec.single_refusals.saturating_add(1);
-                            if rec.single_refusals >= SINGLE_ROW_RETRIES {
-                                return Ok(Delivery::ProbeEndpoint);
-                            }
-                            return Ok(Delivery::Rejected);
-                        }
+                    };
+                    if clear_failing {
+                        *lock(&self.failing) = None;
                     }
+                    return Ok(outcome);
                 }
                 Sent::Retry(after) => {
                     self.note_failure();
@@ -1104,14 +1158,10 @@ impl AuditSink {
                                     let mut q = lock(&self.queue);
                                     q.in_flight = 0;
                                     match kind {
-                                        BatchKind::EndpointCheck { synthetic: true } => {}
-                                        BatchKind::EndpointCheck { synthetic: false } => {
-                                            for row in batch.into_iter().rev() {
-                                                let pos = 1.min(q.rows.len());
-                                                q.rows.insert(pos, row);
-                                            }
-                                        }
-                                        BatchKind::Normal | BatchKind::Recovery => {
+                                        BatchKind::EndpointCheck => {}
+                                        BatchKind::Normal
+                                        | BatchKind::Recovery
+                                        | BatchKind::RetestFront => {
                                             for row in batch.into_iter().rev() {
                                                 q.rows.push_front(row);
                                             }
@@ -1461,5 +1511,68 @@ mod tests {
         assert!(!sink.degraded());
         assert!(sink.reserve().is_some());
         sink.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn probe_row_uses_dedicated_action_and_fills_every_reveal_column() {
+        let http = crate::http::local_client().unwrap();
+        let identity = Arc::new(ManagedIdentityTokens::new_imds(
+            String::new(),
+            "fixture".into(),
+            http.clone(),
+        ));
+        let sink = AuditSink::start(
+            String::new(),
+            Tuning::default(),
+            identity.clone(),
+            http.clone(),
+        );
+        let probe: Value = serde_json::from_slice(&sink.fresh_probe_row().bytes).unwrap();
+        assert_eq!(probe["Action"], "audit.sink_probe");
+        assert_eq!(probe["ActorKind"], "service");
+        for col in [
+            "time",
+            "EventId",
+            "SchemaVersion",
+            "Action",
+            "Outcome",
+            "EventSequence",
+            "CorrelationId",
+            "ActorKind",
+            "AuditTarget",
+            "ReasonCode",
+            "ActorObjectId",
+            "ActorTenantId",
+            "ActorUpn",
+            "SessionRef",
+            "ClientIp",
+            "UserAgent",
+            "Vault",
+            "ItemKind",
+            "ItemName",
+            "ItemVersion",
+            "KvRequestId",
+            "Reason",
+            "Ticket",
+            "WriterIdentityClientId",
+            "KeyringInstance",
+            "KeyringVersion",
+        ] {
+            assert!(
+                probe.get(col).is_some(),
+                "missing reveal column {col} in probe: {probe}"
+            );
+        }
+        sink.shutdown().await;
+
+        let min_sink =
+            AuditSink::start_with_privacy(String::new(), Tuning::default(), identity, http, true);
+        let min_probe: Value = serde_json::from_slice(&min_sink.fresh_probe_row().bytes).unwrap();
+        assert_eq!(min_probe["Action"], "audit.sink_probe");
+        assert!(min_probe.get("ActorObjectId").is_none());
+        assert!(min_probe.get("Vault").is_none());
+        assert!(min_probe.get("ItemKind").is_some());
+        assert!(min_probe.get("KvRequestId").is_some());
+        min_sink.shutdown().await;
     }
 }
