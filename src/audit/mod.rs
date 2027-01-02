@@ -364,13 +364,20 @@ pub struct AuditEvent {
 impl AuditEvent {
     /// A new event, timed now, with a fresh ID and nothing else set.
     pub fn new(action: Action, outcome: Outcome) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let mut ev = Self::new_unsequenced(action, outcome);
+        ev.sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        ev
+    }
+
+    /// A new synthetic event that does not consume a process sequence number
+    /// (`sequence == 0`), used for internal sink probes so real events on
+    /// stdout and in `KeyringAudit_CL` never show sequence gaps.
+    pub(crate) fn new_unsequenced(action: Action, outcome: Outcome) -> Self {
         Self {
             time: rfc3339_millis(SystemTime::now()),
             event_id: new_uuid(),
-            sequence: {
-                static NEXT: AtomicU64 = AtomicU64::new(1);
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            },
+            sequence: 0,
             target: None,
             action,
             outcome,

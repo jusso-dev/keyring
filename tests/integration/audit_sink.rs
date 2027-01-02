@@ -2350,3 +2350,116 @@ async fn outage_ending_during_endpoint_check_does_not_drop_a_good_reveal() {
     );
     r.sink.shutdown().await;
 }
+
+/// A collection rule that refuses only rows carrying share / role / reveal-limit
+/// columns (while accepting plain reveals) must also refuse the full-schema
+/// `audit.sink_probe` row, drop nothing, and close `KEYRING_AUDIT_REQUIRED=true`.
+#[tokio::test]
+async fn rule_refusing_only_share_columns_closes_audit_required_without_dropping() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = sink_world(&ingest, &identity, true).await;
+    w.kv.state.put("db-password", "share-rule-secret");
+    let sink = w.state.audit_sink.clone().unwrap();
+
+    // Establish the sink first.
+    sink.enqueue(&event(999));
+    until("baseline confirmed", || sink.health().sent == 1).await;
+
+    // Broken / outdated DCR: refuses only rows carrying share columns
+    // (SharePrincipalId / SharePrincipalType / ShareUntil / SharePath).
+    *ingest.state.reject_if.lock().unwrap() = Some(Box::new(|rows| {
+        rows.iter()
+            .any(|row| {
+                row.get("SharePrincipalId").is_some()
+                    || row.get("SharePrincipalType").is_some()
+                    || row.get("ShareUntil").is_some()
+                    || row.get("SharePath").is_some()
+            })
+            .then_some(400)
+    }));
+
+    let mut share = AuditEvent::new(Action::ShareGrant, Outcome::Success);
+    share.actor_oid = Some(OID_A.into());
+    share.vault = Some("kv-test".into());
+    share.item_name = Some("db-password".into());
+    share.role = Some("4633458b-17de-408a-b874-0445c86b69e6".into());
+    share.role_scope = Some("/subscriptions/sub/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/kv-test/secrets/db-password".into());
+    share.share_principal_id = Some(OID_B.into());
+    share.share_principal_type = Some("user");
+    share.share_until = Some("2099-01-01".into());
+    share.share_path = Some("plain");
+    sink.enqueue(&share);
+
+    until("degraded without dropping share grant", || {
+        sink.degraded() || sink.health().dropped_rejected > 0
+    })
+    .await;
+    assert_eq!(
+        sink.health().dropped_rejected,
+        0,
+        "share grant must not be dropped when rule refuses share columns"
+    );
+    assert_eq!(sink.health().dropped_protected, 0);
+    assert!(sink.degraded());
+
+    let blocked = w.post("/v/kv-test/secrets/db-password/reveal", &[]).await;
+    assert_eq!(blocked.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(w.kv.state.value_reads().is_empty());
+
+    // Once the rule is fixed, the queued share grant arrives with zero loss.
+    *ingest.state.reject_if.lock().unwrap() = None;
+    until("share grant delivered after rule fix", || {
+        !sink.degraded() && sink.health().sent >= 2
+    })
+    .await;
+    assert_eq!(sink.health().dropped_rejected, 0);
+    assert_eq!(sink.health().dropped_protected, 0);
+    assert!(
+        ingest
+            .state
+            .rows()
+            .iter()
+            .any(|row| row["Action"] == "share.grant" && row["SharePrincipalId"] == OID_B)
+    );
+    sink.shutdown().await;
+}
+
+/// Sequence: 400, 400, probe 204, retest 503 (waits inside deliver), then a
+/// short 400, then accepted: after any retry wait during retest, the sink must
+/// put the row back and start counting from zero rather than dropping a good
+/// reveal.
+#[tokio::test]
+async fn retest_after_retry_wait_resets_count_and_does_not_drop_good_reveal() {
+    let r = rig(quick()).await;
+    r.sink.enqueue(&event(999));
+    until("baseline confirmed", || r.sink.health().sent == 1).await;
+
+    r.ingest.state.script.lock().unwrap().extend([
+        (400, None), // rows[0] refusal 1
+        (400, None), // rows[0] refusal 2 -> CheckEndpoint
+        (204, None), // probe accepted -> RetestFront
+        (503, None), // retest hits transient outage and waits
+        (400, None), // short 400 right after wait -> must NOT drop!
+    ]);
+    r.sink.enqueue(&event(0));
+    until("row settled", || {
+        r.sink.health().sent == 2 || r.sink.health().dropped_rejected > 0
+    })
+    .await;
+    assert_eq!(
+        r.sink.health().dropped_rejected,
+        0,
+        "good reveal must not be dropped when retest had to wait on 503 before a 400"
+    );
+    assert_eq!(r.sink.health().dropped_protected, 0);
+    assert_eq!(r.sink.health().sent, 2);
+    assert!(
+        r.ingest
+            .state
+            .rows()
+            .iter()
+            .any(|row| row["Action"] == "secret.reveal" && row["ItemName"] == "item-0")
+    );
+    r.sink.shutdown().await;
+}

@@ -82,7 +82,7 @@ From `Action::ALL` and `Refusal::ALL` in `src/audit/mod.rs`. `tests/integration/
 | Sharing | `share.grant` (a refusal is `share.grant` with outcome `refused`), `share.revoke` |
 | Sessions | `session.sign_in`, `session.emergency_sign_in`, `session.sign_in_failed`, `session.sign_in_required`, `session.sign_out`, `session.expired` |
 | Requests | `request.refused` (no more specific action, `denied` by Azure or `refused` by Keyring), `export.csv` (server CSV download) |
-| Settings | `settings.vault.set` (vault selection), `settings.applied` (startup policy snapshot) |
+| Settings | `settings.vault.set` (vault selection), `settings.applied` (startup policy snapshot), `audit.sink_probe` (synthetic full-schema sink isolation probe, `EventSequence = 0`) |
 | Email | `notify.sent`, `notify.failed`, `notify.webhook` |
 :::
 
