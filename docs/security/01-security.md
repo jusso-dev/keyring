@@ -155,5 +155,7 @@ SOC analysts join these streams via two keys, the first once it is confirmed tha
 - email from an Azure-managed domain (expiry, watched reads, deletes, bulk changes, access requests and shares) and Event Grid expiry webhook validation and delivery (18 November 2026)
 - Container Apps deployment with federated managed identity, `allowedIpRanges` enforcement, `KeyringAudit_CL` audit sink ingestion and per-vault Keyring activity query, and Azure VM IMDS/systemd hosting (manual install on stock Azure Linux 3.0; 29 December 2026).
 
-**Tested against mock services only:** PIM activation and approval, Conditional Access step-up, the Sentinel rules on a real workspace, audit sink degraded failover, private vaults, Packer Compute Gallery image capture, sharing through PIM, comparing and writing across environments, a custom email domain, the health and role-use emails, and a human screen-reader pass. The rows for them in the checklist are still open.
+**Tested against mock services only:** PIM activation and approval, Conditional Access step-up, the Sentinel rules on a real workspace, audit sink degraded failover, private vaults, Packer Compute Gallery image capture, sharing through PIM, comparing and writing across environments, a custom email domain, and the health and role-use emails. The rows for them in the checklist are still open.
+
+**Not performed:** a human screen-reader pass (`docs/assurance/accessibility.md`).
 :::

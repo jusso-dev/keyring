@@ -118,4 +118,4 @@ Threats T25 to T34, and controls C23 to C27, were added in version 1.1 for reque
 - **Pinned names outlive a closed tab** until the next sign-out or Clear.
 - **Zeroising covers Keyring's own copies** of tokens, not those inside `reqwest` and `serde_json`.
 - **A panic** gives that one request a 500 page; sessions survive it.
-- **Not yet run against a real tenant:** sign-in in production, PIM, step-up, the deployments, Sentinel, the audit sink, a custom email domain, and sharing's PIM calls (section 11.5).
+- **Not yet run against a real tenant:** PIM, Conditional Access step-up, App Service Bicep/Terraform deployments and private vaults, Packer Compute Gallery image capture, Sentinel content on a real workspace, audit sink degraded failover, a custom email domain, health and role-use emails, access review, webhook subscription allow-list, and sharing's PIM calls (section 11.5); a human screen-reader pass has not been performed.

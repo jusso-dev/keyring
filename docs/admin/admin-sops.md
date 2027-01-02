@@ -230,7 +230,7 @@ Assign a named emergency identity and custodians under agency policy. Keep it ou
      --value '<new value>' --expires '<expiry, such as 2027-05-01T00:00:00Z>'
    ```
 
-3. Set `KEYRING_CLIENT_SECRET_EXPIRES` to the same date (`YYYY-MM-DD`) in your parameters, and redeploy (SOP 12, step 3), so the health emails go by the new date. A restart alone doesn't change the setting.
+3. Set `KEYRING_CLIENT_SECRET_EXPIRES` to the same date (`YYYY-MM-DD`) in your parameters, and redeploy (SOP 12, step 4), so the health emails go by the new date. A restart alone doesn't change the setting.
 
 4. Have Keyring read the new secret. Everyone is signed out.
 
@@ -302,7 +302,7 @@ Upgrade the table and data collection rule before updating the app. Decide which
 
 1. Set `auditWorkspaceId` to the workspace's resource ID in your parameters. Optionally set `auditRetentionInDays`, `auditTotalRetentionInDays` and `auditRequired`. For an archive, set `auditTotalRetentionInDays` here and never by hand on the table: each deployment writes it, and Azure deletes what is past a lower number.
 
-2. Redeploy Keyring (SOP 12, step 3). The template makes the table, a data collection rule of kind `Direct`, and Monitoring Metrics Publisher on that one rule for Keyring's managed identity.
+2. Redeploy Keyring (SOP 12, step 4). The template makes the table, a data collection rule of kind `Direct`, and Monitoring Metrics Publisher on that one rule for Keyring's managed identity.
 
 3. Give the people who should read **Keyring activity** Log Analytics Reader on the workspace.
 
@@ -382,7 +382,7 @@ Not yet confirmed on a real tenant: every Sentinel step. See the "Sentinel:" row
 
 **Steps.**
 
-1. Set the parameters: `notifyDomain`, `notifyTypes` (for example `health`), `notifyAdmins` and `notifyAllowedDomains`. For your own domain, also set `notifyDomainVerified` to `false` for this first deployment: Azure refuses to link a domain that isn't verified yet. Redeploy Keyring (SOP 12, step 3).
+1. Set the parameters: `notifyDomain`, `notifyTypes` (for example `health`), `notifyAdmins` and `notifyAllowedDomains`. For your own domain, also set `notifyDomainVerified` to `false` for this first deployment: Azure refuses to link a domain that isn't verified yet. Redeploy Keyring (SOP 12, step 4).
 
    The template makes the email resources in Keyring's resource group and gives Keyring's identity a role holding only Read and Write on the one Communication Services resource. No access key or connection string is used or output. Don't add one.
 
@@ -489,7 +489,7 @@ Confirmed on a real tenant on 18-11-2026: the validation handshake and delivery.
 
 4. Set `requireReason` to `reveal` (values and private keys) or `all` (every change too), and optionally `reasonTicketPattern`.
 
-5. Redeploy Keyring (SOP 12, step 3). A bad value stops Keyring at start rather than turning the check off.
+5. Redeploy Keyring (SOP 12, step 4). A bad value stops Keyring at start rather than turning the check off.
 
 6. Check the sign-in logs, then turn the policy on.
 
@@ -516,7 +516,7 @@ Not yet confirmed on a real tenant: the step-up round trip. See the four "Step-u
 
 **Steps.**
 
-1. Set `allowPurge = true` and redeploy (SOP 12, step 3). Keyring's home page says "Permanent deletes are turned on for this Keyring."
+1. Set `allowPurge = true` and redeploy (SOP 12, step 4). Keyring's home page says "Permanent deletes are turned on for this Keyring."
 2. Have the approved person delete and permanently delete each item (walkthrough 02).
 3. Set `allowPurge = false` and redeploy.
 
@@ -706,7 +706,7 @@ Keyring has no separate vault database to migrate. Rolling back the app does not
 
 2. Select **Grant admin consent for** your tenant. `GroupMember.Read.All` needs admin consent. Keyring calls Graph as the signed-in person, so they find only who they could find themselves. Without consent, the picker says so and people can't be picked.
 
-3. Set `sharing` to `true`, and `shareMaxDays` if you want other than 30. To email the person shared with and the sharer, add `shares` to `notifyTypes`. Then redeploy (SOP 12, step 3). A setting added by hand is removed by the next deployment.
+3. Set `sharing` to `true`, and `shareMaxDays` if you want other than 30. To email the person shared with and the sharer, add `shares` to `notifyTypes`. Then redeploy (SOP 12, step 4). A setting added by hand is removed by the next deployment.
 
    A `KEYRING_SHARE_MAX_DAYS` outside 1 to 365 stops Keyring at start.
 
