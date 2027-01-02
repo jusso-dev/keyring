@@ -792,16 +792,6 @@ pub fn end(outcome: Outcome, reason_code: &str) {
     });
 }
 
-/// Say how the request ended only if no Azure call has already recorded an
-/// outcome and reason code for this request.
-pub fn end_if_unnoted(outcome: Outcome, reason_code: &str) {
-    note(|d| {
-        if d.azure.is_none() {
-            d.outcome.get_or_insert((outcome, safe_code(reason_code)));
-        }
-    });
-}
-
 /// The notification type and how many events a webhook delivery held.
 /// Also drops the user agent the layer took from the request: on the
 /// webhook it is a header sent by whoever called, not a person's browser,

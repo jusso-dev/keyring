@@ -28,7 +28,7 @@ variable "identity_principal_id" {
 variable "create_table" {
   type        = bool
   default     = true
-  description = "Make the KeyringAudit_CL table. False when another Keyring's stack, or the Bicep templates, made it in this workspace: Terraform won't take over a table that is there, and would delete it with the stack that made it."
+  description = "Make the KeyringAudit_CL table. False when another Keyring's stack, or the Bicep templates, made it in this workspace: Terraform won't take over an existing table, and the table has lifecycle.prevent_destroy = true so removing it requires terraform state rm first."
 }
 
 variable "retention_in_days" {

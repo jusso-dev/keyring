@@ -449,6 +449,7 @@ pub(super) async fn load(
             status: 404,
             code: Some(NOT_LISTED.into()),
             message: None,
+            inner_message: None,
         });
     };
     let workspaces = match audit::workspaces(

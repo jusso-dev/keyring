@@ -433,6 +433,7 @@ mod tests {
             status,
             code: Some(code.into()),
             message: None,
+            inner_message: None,
         };
         let role = status(403, "ForbiddenByRbac");
         let busy = status(429, "Throttled");

@@ -1224,6 +1224,7 @@ mod tests {
             status,
             code: Some(code.into()),
             message: Some("Hardware key operation not allowed on standard vault".into()),
+            inner_message: None,
         };
         assert!(is_hsm_refusal(&e(403, "HardwareKeysNotSupported")));
         assert!(!is_hsm_refusal(&e(403, "Forbidden")), "a missing role");

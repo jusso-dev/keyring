@@ -681,6 +681,7 @@ fn conflict_of<T>(what: &str, r: Result<T, AzureError>) -> Conflict {
             status,
             code,
             message,
+            ..
         }) => Conflict {
             status,
             detail: ConflictDetail {
@@ -951,6 +952,7 @@ async fn change_renewal(t: &Target) -> Renewal {
             status,
             code,
             message,
+            ..
         }) => {
             // Recorded for the checklist's Result column.
             eprintln!(
@@ -1055,6 +1057,7 @@ async fn ber_encoded_pfx(t: &Target) -> Import {
             status,
             code,
             message,
+            ..
         }) => {
             eprintln!(
                 "BER-encoded PFX: refused with {status}: {}",
@@ -1084,6 +1087,7 @@ fn answer<T>(what: &str, r: Result<T, AzureError>) -> Answer {
             status,
             code,
             message,
+            ..
         }) => {
             // Recorded for the checklist's Result column.
             eprintln!(

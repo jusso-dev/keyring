@@ -915,6 +915,10 @@ pub(crate) struct AuthzMock {
     pub permissions_garbled: bool,
     /// Wait this long before answering a `permissions` read.
     pub permissions_delay: Duration,
+    /// Wait this long before answering a `roleAssignments` read.
+    pub assignments_delay: Duration,
+    /// Wait this long before answering a `roleEligibilityScheduleInstances` read.
+    pub eligible_delay: Duration,
     /// Wait this long before answering any Access read.
     pub delay: Duration,
     /// Path of every Access read, in order.
@@ -1440,6 +1444,10 @@ async fn authz_answer(s: &ArmState, path: &str, query: &str, bearer: String) -> 
         m.bearers.push(bearer);
         if path.ends_with(PERMS) {
             m.delay + m.permissions_delay
+        } else if path.ends_with(ASSIGN) {
+            m.delay + m.assignments_delay
+        } else if path.ends_with(ELIGIBLE) {
+            m.delay + m.eligible_delay
         } else {
             m.delay
         }

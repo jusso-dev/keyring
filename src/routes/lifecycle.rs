@@ -771,6 +771,7 @@ mod tests {
             status: 409,
             code: code.map(str::to_owned),
             message: None,
+            inner_message: None,
         };
         for (code, why, says) in [
             (
@@ -803,6 +804,7 @@ mod tests {
             status: 409,
             code: Some("Conflict".into()),
             message: Some("Secret x is currently in a deleted but recoverable state".into()),
+            inner_message: None,
         };
         assert_eq!(NotFree::of(&old), NotFree::Deleted, "no inner code");
         assert!(
@@ -866,12 +868,14 @@ mod tests {
             status: 403,
             code: Some("Forbidden".into()),
             message: Some("Operation \"purge\" is not allowed because purge protection is enabled for this vault.".into()),
+            inner_message: None,
         };
         assert!(is_purge_protection_error(&protected));
         let role = AzureError::Status {
             status: 403,
             code: Some("Forbidden".into()),
             message: Some("Caller is not authorised".into()),
+            inner_message: None,
         };
         assert!(!is_purge_protection_error(&role));
     }

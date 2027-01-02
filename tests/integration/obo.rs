@@ -344,6 +344,7 @@ async fn azure_errors_keep_status_and_code() {
             status: 403,
             code: Some("Forbidden".into()),
             message: Some("Caller is not authorized".into()),
+            inner_message: None,
         }
     );
 }

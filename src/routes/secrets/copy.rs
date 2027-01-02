@@ -327,6 +327,7 @@ async fn load_source_before_step_up(
                 status: 404,
                 code: Some("SecretNotFound".into()),
                 message: None,
+                inner_message: None,
             },
             Need::ReadSecrets,
             &path,

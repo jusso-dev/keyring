@@ -824,6 +824,7 @@ mod tests {
                     status: 403,
                     code: None,
                     message: None,
+                    inner_message: None,
                 }),
                 "1" => std::future::pending().await,
                 _ => Ok(name == "2"),

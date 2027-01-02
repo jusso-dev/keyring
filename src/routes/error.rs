@@ -305,6 +305,7 @@ impl Problem {
                 status,
                 code,
                 message,
+                ..
             } => Self::from_status(*status, code.as_deref(), message.as_deref(), need),
             e @ AzureError::Network(_) if need.uses_vault_rbac() && e.cut_short() => Self::new(
                 StatusCode::BAD_GATEWAY,
@@ -627,6 +628,7 @@ mod tests {
             status: code,
             code: Some(azure_code.into()),
             message: Some("raw Azure text".into()),
+            inner_message: None,
         }
     }
 
@@ -728,6 +730,7 @@ mod tests {
             status: 409,
             code: Some("Conflict".into()),
             message: Some("Secret db is currently in a deleted but recoverable state, and its name cannot be reused; in this state, the secret can only be recovered or purged.".into()),
+            inner_message: None,
         };
         let p = Problem::from_azure(&deleted, Need::ManageSecrets);
         assert_eq!(p.heading, "A deleted item has this name");
@@ -829,14 +832,17 @@ mod tests {
             status: 400,
             code: None,
             message: Some("é".repeat(800)),
+            inner_message: Some("internal nested detail".into()),
         };
         let m = rejection_message(&long).unwrap();
         assert_eq!(m.chars().count(), MAX_AZURE_MESSAGE + 3);
         assert!(m.ends_with("..."));
+        assert!(!m.contains("internal nested detail"));
         let blank = AzureError::Status {
             status: 400,
             code: None,
             message: Some("  ".into()),
+            inner_message: None,
         };
         assert_eq!(rejection_message(&blank), None);
     }

@@ -231,6 +231,7 @@ mod tests {
                 status,
                 code: Some(code.into()),
                 message: Some("private".into()),
+                inner_message: None,
             })
         };
         for code in ["ForbiddenByFirewall", "ForbiddenByConnection"] {
@@ -290,6 +291,7 @@ mod tests {
             status: 403,
             code: Some("Forbidden".into()),
             message: None,
+            inner_message: None,
         };
         let why = reason(&forbidden);
         let out = read_each_within(

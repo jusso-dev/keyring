@@ -1113,6 +1113,7 @@ mod tests {
             status,
             code: Some(code.into()),
             message: None,
+            inner_message: None,
         };
         assert!(falls_back(&e(400, LICENCE_REQUIRED)));
         assert!(!falls_back(&e(400, crate::azure::pim::POLICY_FAILED)));

@@ -1377,6 +1377,7 @@ mod tests {
                 status,
                 code: code.map(Into::into),
                 message: Some("private detail".into()),
+                inner_message: None,
             })
         };
         let token = || Failure::NotDone(AzureError::Token(TokenError::SignInAgain));
@@ -1814,6 +1815,7 @@ mod tests {
             status,
             code: code.map(str::to_owned),
             message: Some("private detail".into()),
+            inner_message: None,
         };
         let (d, why) = failed(Kind::Secret, &st(403, Some("ForbiddenByRbac")));
         assert_eq!(d, Done::Denied);

@@ -617,6 +617,7 @@ mod tests {
             status: 403,
             code: Some("Authorization_RequestDenied".into()),
             message: Some("graph detail".into()),
+            inner_message: None,
         };
         assert_eq!(GraphProblem::of(&e), GraphProblem::NoConsent);
         assert!(!GraphProblem::of(&e).message().contains("graph detail"));

@@ -548,6 +548,7 @@ pub(crate) fn not_there() -> AzureError {
         status: 404,
         code: Some("SecretNotFound".into()),
         message: None,
+        inner_message: None,
     }
 }
 

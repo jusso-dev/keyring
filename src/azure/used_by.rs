@@ -276,11 +276,12 @@ pub fn is_missing_table(e: &AzureError) -> bool {
             status: 400,
             code,
             message,
+            inner_message,
         } => {
+            let has_text = |m: &str| m.contains("Failed to resolve table");
             matches!(code.as_deref(), Some("SEM0100" | "SemanticError"))
-                || message
-                    .as_deref()
-                    .is_some_and(|m| m.contains("Failed to resolve table"))
+                || message.as_deref().is_some_and(has_text)
+                || inner_message.as_deref().is_some_and(has_text)
         }
         _ => false,
     }
@@ -291,9 +292,10 @@ pub fn is_missing_table(e: &AzureError) -> bool {
 /// <https://learn.microsoft.com/azure/azure-monitor/logs/basic-logs-query>
 pub fn is_other_plan(e: &AzureError) -> bool {
     const CODE: &str = "UnsupportedApiQueryValidationError";
-    matches!(e, AzureError::Status { status: 400, code, message }
+    matches!(e, AzureError::Status { status: 400, code, message, inner_message }
         if code.as_deref() == Some(CODE)
-            || message.as_deref().is_some_and(|m| m.contains(CODE)))
+            || message.as_deref().is_some_and(|m| m.contains(CODE))
+            || inner_message.as_deref().is_some_and(|m| m.contains(CODE)))
 }
 
 /// Run the query against one workspace, as the signed-in person.
@@ -718,6 +720,7 @@ mod tests {
             status,
             code: Some(code.into()),
             message: Some(message.into()),
+            inner_message: None,
         };
         assert!(is_missing_table(&status(400, "SEM0100", "x")));
         assert!(is_missing_table(&status(400, "SemanticError", "x")));

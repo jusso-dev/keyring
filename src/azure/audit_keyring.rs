@@ -210,12 +210,16 @@ pub(crate) fn is_missing_keyring_table(e: &AzureError) -> bool {
         AzureError::Status {
             status: 400,
             code,
-            message: Some(message),
+            message,
+            inner_message,
         } => {
+            let matches_text = |m: &str| {
+                m.contains("KeyringAudit_CL")
+                    && (m.contains("Failed to resolve table") || m.contains("could not be found"))
+            };
             matches!(code.as_deref(), Some("SEM0100" | "SemanticError"))
-                && message.contains("KeyringAudit_CL")
-                && (message.contains("Failed to resolve table")
-                    || message.contains("could not be found"))
+                && (message.as_deref().is_some_and(matches_text)
+                    || inner_message.as_deref().is_some_and(matches_text))
         }
         _ => false,
     }
@@ -352,32 +356,43 @@ mod tests {
 
     #[test]
     fn missing_keyring_table_matches_only_keyring_table_sem0100() {
-        let mk = |code: Option<&str>, msg: &str| AzureError::Status {
-            status: 400,
-            code: code.map(str::to_owned),
-            message: Some(msg.to_owned()),
-        };
+        let mk =
+            |code: Option<&str>, outer: Option<&str>, inner: Option<&str>| AzureError::Status {
+                status: 400,
+                code: code.map(str::to_owned),
+                message: outer.map(str::to_owned),
+                inner_message: inner.map(str::to_owned),
+            };
         assert!(is_missing_keyring_table(&mk(
             Some("SEM0100"),
-            "'where' operator: Failed to resolve table or column expression named 'KeyringAudit_CL'"
+            Some("The request had some invalid properties"),
+            Some(
+                "'where' operator: Failed to resolve table or column expression named 'KeyringAudit_CL'"
+            ),
         )));
         assert!(is_missing_keyring_table(&mk(
             Some("SemanticError"),
-            "Table 'KeyringAudit_CL' could not be found"
+            Some("Table 'KeyringAudit_CL' could not be found"),
+            None,
         )));
         // Unrelated SEM0100 (different table or bad column) must NOT be treated
         // as missing KeyringAudit_CL.
         assert!(!is_missing_keyring_table(&mk(
             Some("SEM0100"),
-            "'where' operator: Failed to resolve table or column expression named 'AZKVAuditLogs'"
+            Some("The request had some invalid properties"),
+            Some(
+                "'where' operator: Failed to resolve table or column expression named 'AZKVAuditLogs'"
+            ),
         )));
         assert!(!is_missing_keyring_table(&mk(
             Some("SEM0100"),
-            "Failed to resolve scalar expression named 'BadColumn'"
+            None,
+            Some("Failed to resolve scalar expression named 'BadColumn'"),
         )));
         assert!(!is_missing_keyring_table(&mk(
             Some("BadArgumentError"),
-            "Failed to resolve table or column expression named 'KeyringAudit_CL'"
+            None,
+            Some("Failed to resolve table or column expression named 'KeyringAudit_CL'"),
         )));
     }
 }

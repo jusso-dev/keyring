@@ -220,6 +220,8 @@ pub(crate) struct Unavailable {
     pub message: String,
     pub hint: String,
     pub status: StatusCode,
+    pub outcome: crate::audit::Outcome,
+    pub reason_code: String,
 }
 
 /// Everything the Access page or section shows.
@@ -252,6 +254,8 @@ pub(crate) struct Access {
 impl Access {
     fn unavailable(
         status: StatusCode,
+        outcome: crate::audit::Outcome,
+        reason_code: impl Into<String>,
         message: impl Into<String>,
         hint: impl Into<String>,
     ) -> Self {
@@ -260,6 +264,8 @@ impl Access {
                 message: message.into(),
                 hint: hint.into(),
                 status,
+                outcome,
+                reason_code: reason_code.into(),
             }),
             ..Self::default()
         }
@@ -522,16 +528,20 @@ async fn assignments(
     );
     let active = match active {
         Ok(a) => a,
-        Err(AzureError::Status { status: 403, .. }) => {
+        Err(ref e @ AzureError::Status { status: 403, .. }) => {
+            let (outcome, reason_code) = crate::audit::of_azure_error(e);
             access.assignments_unavailable = Some(Unavailable {
                 message: "You can't read the role assignments here, so Keyring can't show who has access. That doesn't mean nobody has it.".into(),
                 hint: READER_HINT.into(),
                 status: StatusCode::FORBIDDEN,
+                outcome,
+                reason_code,
             });
             return;
         }
         Err(e) => {
             tracing::info!(error = %e, "couldn't read role assignments");
+            let (outcome, reason_code) = crate::audit::of_azure_error(&e);
             access.assignments_unavailable = Some(Unavailable {
                 message: format!(
                     "Keyring couldn't read the role assignments: {}.",
@@ -539,6 +549,8 @@ async fn assignments(
                 ),
                 hint: String::new(),
                 status: arm_status(&e),
+                outcome,
+                reason_code,
             });
             return;
         }
@@ -730,13 +742,18 @@ async fn read(
         Ok(None) => {
             return Access::unavailable(
                 StatusCode::FORBIDDEN,
+                crate::audit::Outcome::Denied,
+                "not_listed",
                 "Keyring couldn't find this vault in the list of vaults you can see in Azure, so it can't read who has access.",
                 READER_HINT,
             );
         }
         Err(e) => {
+            let (outcome, reason_code) = crate::audit::of_azure_error(&e);
             return Access::unavailable(
                 arm_status(&e),
+                outcome,
+                reason_code,
                 format!("Keyring couldn't look up the vault: {}.", arm_reason(&e)),
                 "",
             );
@@ -745,17 +762,23 @@ async fn read(
     let url = &state.config.management_url;
     let auth = match authz::vault_authorisation(&state.azure, &session.0, url, &vault_id).await {
         Ok(a) => a,
-        Err(AzureError::Status { status: 403, .. }) => {
+        Err(ref e @ AzureError::Status { status: 403, .. }) => {
+            let (outcome, reason_code) = crate::audit::of_azure_error(e);
             return Access::unavailable(
                 StatusCode::FORBIDDEN,
+                outcome,
+                reason_code,
                 "You can't read this vault's settings in Azure, so Keyring can't show who has access. That doesn't mean nobody has it.",
                 READER_HINT,
             );
         }
         Err(e) => {
             tracing::info!(error = %e, "couldn't read the vault's access settings");
+            let (outcome, reason_code) = crate::audit::of_azure_error(&e);
             return Access::unavailable(
                 arm_status(&e),
+                outcome,
+                reason_code,
                 format!(
                     "Keyring couldn't read the vault's settings: {}.",
                     arm_reason(&e)
@@ -832,6 +855,8 @@ async fn read_limited(
             item: item.map(|(k, _)| k),
             ..Access::unavailable(
                 StatusCode::GATEWAY_TIMEOUT,
+                crate::audit::Outcome::Failed,
+                "timeout",
                 format!(
                     "Azure didn't answer within {} seconds, so Keyring stopped waiting. Refresh the page to try again.",
                     limit.as_secs()
@@ -977,16 +1002,15 @@ pub(super) async fn csv(
     if access.unavailable.is_some()
         || (access.assignments_unavailable.is_some() && access.policies.is_empty())
     {
-        let status = access
+        let (status, outcome, reason_code) = access
             .unavailable
             .as_ref()
             .or(access.assignments_unavailable.as_ref())
-            .map_or(StatusCode::FORBIDDEN, |u| u.status);
-        if status.is_server_error() {
-            crate::audit::end_if_unnoted(crate::audit::Outcome::Failed, "");
-        } else if status == StatusCode::FORBIDDEN {
-            crate::audit::end_if_unnoted(crate::audit::Outcome::Denied, "");
-        }
+            .map_or(
+                (StatusCode::FORBIDDEN, crate::audit::Outcome::Denied, ""),
+                |u| (u.status, u.outcome, u.reason_code.as_str()),
+            );
+        crate::audit::end(outcome, reason_code);
         let page = AccessPage {
             csv_url: vault_ctx::vault_path(&vault, "/access.csv"),
             review_url: vault_ctx::vault_path(&vault, "/access/review"),
@@ -1119,6 +1143,7 @@ mod tests {
             status,
             code: Some("Code".into()),
             message: Some("private detail".into()),
+            inner_message: None,
         };
         let token = AzureError::Token(crate::azure::TokenError::SignInAgain);
         let failures = [

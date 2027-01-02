@@ -1178,6 +1178,8 @@ mod tests {
                 message: "x".into(),
                 hint: String::new(),
                 status: axum::http::StatusCode::FORBIDDEN,
+                outcome: crate::audit::Outcome::Denied,
+                reason_code: "AuthorizationFailed".into(),
             }),
             ..Access::default()
         };

@@ -937,6 +937,7 @@ mod tests {
             status: 400,
             code: Some(code.into()),
             message: Some(message.into()),
+            inner_message: None,
         }
     }
 

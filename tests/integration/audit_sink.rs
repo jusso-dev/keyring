@@ -248,50 +248,74 @@ async fn a_web_page_is_not_taken_for_an_answer() {
     assert_eq!(r.sink.health().failed_attempts, 4);
 }
 
+/// One refused batch keeps its first row at the front of the queue to probe
+/// again without a user, drops any extra rows once, and clears failure as soon
+/// as a 204 arrives.
 #[tokio::test]
 async fn a_400_drops_the_batch_and_counts_it() {
     let r = rig(quick()).await;
+    // Establish the sink first so we verify a single transient 400 recovers
+    // through the probe without degrading and without any extra user event.
+    r.sink.enqueue(&event(99));
+    until("baseline", || r.sink.health().sent == 1).await;
+
     r.ingest.state.script.lock().unwrap().push_back((400, None));
     r.sink.enqueue(&event(0));
     r.sink.enqueue(&event(1));
-    until("the drop", || r.sink.health().dropped_rejected == 2).await;
-    // Not retried; the next event goes through.
+    // Extra row is dropped once; the first row probes again automatically and
+    // arrives without waiting for any user traffic.
+    until("probe recovered", || r.sink.health().sent == 2).await;
+    assert_eq!(r.sink.health().dropped_rejected, 1);
+    assert_eq!(r.ingest.state.rows()[1]["ItemName"], "item-0");
+    assert!(!r.sink.degraded());
+
+    // Subsequent events continue normally.
     r.sink.enqueue(&event(2));
-    until("the next", || r.ingest.state.rows().len() == 1).await;
-    assert_eq!(*r.ingest.state.attempts.lock().unwrap(), 2);
-    assert_eq!(r.ingest.state.rows()[0]["ItemName"], "item-2");
-    // One refused batch doesn't leave the sink degraded: the accepted one
-    // after it cleared the clock.
-    until("the count", || r.sink.health().sent == 1).await;
-    tokio::time::sleep(Duration::from_millis(350)).await;
+    until("the next", || r.sink.health().sent == 3).await;
+    assert_eq!(r.ingest.state.rows()[2]["ItemName"], "item-2");
+    assert_eq!(r.sink.health().dropped_rejected, 1);
     assert!(!r.sink.degraded());
 }
 
+/// After a confirmed 204, a deleted rule (404) or persistent 400 keeps one
+/// row probing on backoff without counting retries in `dropped_rejected`,
+/// degrades after `degraded_after`, stays degraded across silence and slow
+/// trickle events until a genuine 204 arrives, and recovers automatically.
 #[tokio::test]
 async fn batches_refused_one_after_another_mean_degraded() {
     let r = rig(quick()).await;
-    // Establish the sink first: isolated 400 tolerance applies after cold start.
     r.sink.enqueue(&event(99));
     until("baseline confirmed", || r.sink.health().sent == 1).await;
 
-    *r.ingest.state.always.lock().unwrap() = Some(400);
+    *r.ingest.state.always.lock().unwrap() = Some(404);
     r.sink.enqueue(&event(0));
-    until("the drop", || r.sink.health().dropped_rejected == 1).await;
-    // A single isolated rejection while the sink sits idle must not lock out
-    // KEYRING_AUDIT_REQUIRED or raise a false outage alert.
-    tokio::time::sleep(Duration::from_millis(350)).await;
-    assert!(
-        !r.sink.degraded(),
-        "one isolated 400 must not degrade idle sink"
-    );
-    // A second refusal past degraded_after means batches are repeatedly failing.
+    // Multiple probes fail while the kept row retries; retries are NOT counted
+    // as lost events in dropped_rejected.
+    until("degraded after repeated probes", || {
+        r.sink.degraded() && r.sink.health().failed_attempts >= 3
+    })
+    .await;
+    assert_eq!(r.sink.health().dropped_rejected, 0);
+
+    // Enqueueing a later event discards the previous rejected probe ONCE and
+    // keeps the sink degraded without resetting the failure clock.
     r.sink.enqueue(&event(1));
-    until("the second drop", || r.sink.health().dropped_rejected == 2).await;
+    until("old probe discarded once", || {
+        r.sink.health().dropped_rejected == 1
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
     assert!(r.sink.degraded());
+    assert_eq!(r.sink.health().dropped_rejected, 1);
+
+    // Restoring the rule lets the kept probe row succeed automatically without
+    // any further user traffic.
     *r.ingest.state.always.lock().unwrap() = None;
-    r.sink.enqueue(&event(2));
-    until("recovered", || !r.sink.degraded()).await;
-    assert_eq!(r.sink.health().dropped_rejected, 2);
+    until("recovered automatically", || {
+        !r.sink.degraded() && r.sink.health().sent == 2
+    })
+    .await;
+    assert_eq!(r.sink.health().dropped_rejected, 1);
 }
 
 #[tokio::test]
@@ -456,7 +480,12 @@ async fn the_ingestion_client_refuses_plain_http_and_redirects() {
         keyring::http::client(false).unwrap(),
     );
     sink.enqueue(&event(0));
-    until("the drop", || sink.health().dropped_rejected == 1).await;
+    until("refused without following redirect", || {
+        sink.health().failed_attempts >= 1 && sink.degraded()
+    })
+    .await;
+    sink.shutdown().await;
+    assert_eq!(sink.health().dropped_rejected, 1);
     assert_eq!(*followed.lock().unwrap(), 0, "a redirect was followed");
 }
 
@@ -1417,10 +1446,10 @@ async fn agency_audit_status_tracks_retries_loss_acknowledgement_and_restart() {
     assert!(retry.contains("Lost since start</dt><dd>0"));
     assert!(retry.contains("Last confirmed delivery</dt><dd>Unknown"));
     *ingest.state.always.lock().unwrap() = Some(400);
+    sink.enqueue(&event(2));
     until("dropped", || sink.health().dropped_rejected == 1).await;
     assert!(status().await.contains("Lost since start</dt><dd>1"));
     *ingest.state.always.lock().unwrap() = None;
-    sink.enqueue(&event(2));
     until("accepted", || sink.health().sent == 1).await;
     let sent = status().await;
     assert!(sent.contains("Last confirmed delivery</dt><dd>20"));
@@ -1761,10 +1790,15 @@ async fn audit_required_fails_closed_on_cold_start_400_and_404_and_recovers_auto
         keyring::audit::settings_applied(&w.state);
         let sink = w.state.audit_sink.as_ref().unwrap();
         until("rejected on cold start", || {
-            sink.health().dropped_rejected >= 1
+            sink.health().failed_attempts >= 2
         })
         .await;
 
+        assert_eq!(
+            sink.health().dropped_rejected,
+            0,
+            "retrying the kept startup row must not inflate dropped_rejected"
+        );
         assert!(
             sink.degraded(),
             "status {bad_status} must degrade cold start"
@@ -1792,12 +1826,21 @@ async fn audit_required_fails_closed_on_cold_start_400_and_404_and_recovers_auto
         assert!(w.kv.state.value_reads().is_empty());
 
         // Fix the DCR without sending any user traffic: the background startup
-        // re-probe must recover the sink automatically.
+        // re-probe must recover the sink automatically and deliver settings.applied
+        // without counting it as lost.
         *ingest.state.always.lock().unwrap() = None;
         until("auto-recovered without traffic", || {
             !sink.degraded() && sink.health().sent >= 1
         })
         .await;
+        assert!(
+            ingest
+                .state
+                .rows()
+                .iter()
+                .any(|r| r["Action"] == "settings.applied"),
+            "startup row must be delivered once the DCR recovers"
+        );
         let (h_status, h_body) = health(&w).await;
         assert_eq!(h_status, StatusCode::OK, "status {bad_status}: {h_body}");
         assert!(
@@ -1808,6 +1851,39 @@ async fn audit_required_fails_closed_on_cold_start_400_and_404_and_recovers_auto
         assert_eq!(ok.status(), StatusCode::OK, "{bad_status}");
         sink.shutdown().await;
     }
+}
+
+/// If the startup `settings.applied` row is rejected once on cold start and
+/// another event arrives before the next probe succeeds, `settings.applied` is
+/// still at the front of the queue and both rows are delivered in order.
+#[tokio::test]
+async fn cold_start_startup_row_is_not_lost_when_another_event_arrives_before_probe() {
+    let ingest = ingestion::start().await;
+    ingest.state.script.lock().unwrap().push_back((404, None));
+    let identity = support::start_identity().await;
+    let settings = sink_settings(&ingest, &identity);
+    let w = support::world_configured(settings, |c| {
+        c.audit_sink.as_mut().unwrap().tuning = Tuning {
+            flush_every: Duration::from_secs(5),
+            degraded_after: Duration::from_secs(60),
+            backoff_first: Duration::from_millis(80),
+            backoff_max: Duration::from_millis(160),
+            ..Tuning::default()
+        };
+    })
+    .await;
+
+    keyring::audit::settings_applied(&w.state);
+    let sink = w.state.audit_sink.as_ref().unwrap();
+    until("first probe failed", || sink.health().failed_attempts == 1).await;
+    // Queue another event while the startup row is waiting for its probe retry.
+    sink.enqueue(&event(7));
+    until("both delivered", || sink.health().sent == 2).await;
+    assert_eq!(sink.health().dropped_rejected, 0);
+    let rows = ingest.state.rows();
+    assert_eq!(rows[0]["Action"], "settings.applied", "{rows:#?}");
+    assert_eq!(rows[1]["ItemName"], "item-7", "{rows:#?}");
+    sink.shutdown().await;
 }
 
 /// While the first startup probe is still in flight, `/healthz/audit` and

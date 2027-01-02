@@ -57,9 +57,13 @@ pub enum AzureError {
         status: u16,
         /// Azure's error code, for example `Forbidden` or `SecretNotFound`.
         code: Option<String>,
-        /// Azure's own message. Shown under a form after a 400 on a write,
+        /// Azure's outer message. Shown under a form after a 400 on a write,
         /// and matched to spot purge protection. Never logged.
         message: Option<String>,
+        /// Nested `innererror` messages, used only for internal matching (for
+        /// example Log Analytics `SEM0100` table resolution errors). Never
+        /// shown to users or logged.
+        inner_message: Option<String>,
     },
     /// Couldn't reach Azure.
     Network(NetworkFailure),
@@ -168,14 +172,11 @@ impl ErrorBody {
         best
     }
 
-    /// Outer and nested `innererror` messages combined for internal matching
-    /// (for example Log Analytics `SEM0100` table resolution errors, which put
-    /// the detail inside `innererror.message`). Never logged or shown to users.
-    fn combined_message(&self) -> Option<String> {
+    /// Nested `innererror` messages combined for internal matching (for
+    /// example Log Analytics `SEM0100` table resolution errors). Kept apart
+    /// from the outer `message` so `rejection_message` never shows inner text.
+    fn inner_message(&self) -> Option<String> {
         let mut parts: Vec<&str> = Vec::new();
-        if let Some(m) = self.message.as_deref().filter(|m| !m.is_empty()) {
-            parts.push(m);
-        }
         let mut cur = self.inner.as_deref();
         let mut depth = 0;
         while let Some(i) = cur {
@@ -192,11 +193,21 @@ impl ErrorBody {
     }
 }
 
-/// The error code and message from an Azure error body, if it has one.
+/// The error code and outer message from an Azure error body, if it has one.
 pub fn error_code(body: &[u8]) -> (Option<String>, Option<String>) {
+    let (code, message, _) = error_details(body);
+    (code, message)
+}
+
+/// The error code, outer message, and nested `innererror` message(s).
+pub(crate) fn error_details(body: &[u8]) -> (Option<String>, Option<String>, Option<String>) {
     serde_json::from_slice::<ErrorEnvelope>(body)
-        .map(|e| (e.error.best_code(), e.error.combined_message()))
-        .unwrap_or((None, None))
+        .map(|e| {
+            let code = e.error.best_code();
+            let inner = e.error.inner_message();
+            (code, e.error.message, inner)
+        })
+        .unwrap_or((None, None, None))
 }
 
 /// Azure's answer, read as JSON. It may hold a value, so this copy of it is
@@ -443,8 +454,8 @@ impl AzureClient {
             let bytes = crate::http::read_capped(res, crate::http::MAX_AZURE_ERROR_BYTES)
                 .await
                 .map_err(|e| network(resource, &method, url, e))?;
-            let (code, message) = match &bytes {
-                Some(b) => error_code(b),
+            let (code, message, inner_message) = match &bytes {
+                Some(b) => error_details(b),
                 None => {
                     tracing::warn!(
                         status = status.as_u16(),
@@ -453,7 +464,7 @@ impl AzureClient {
                         limit = crate::http::MAX_AZURE_ERROR_BYTES,
                         "Azure error response exceeded size limit"
                     );
-                    (None, None)
+                    (None, None, None)
                 }
             };
             // Log the status and code only. Messages can name items.
@@ -465,6 +476,7 @@ impl AzureClient {
                 status: status.as_u16(),
                 code,
                 message,
+                inner_message,
             });
         }
     }
@@ -712,6 +724,7 @@ mod tests {
             status,
             code: None,
             message: None,
+            inner_message: None,
         };
         for unclear in [
             AzureError::Network("timed out".into()),
@@ -807,13 +820,16 @@ mod tests {
         assert_eq!(error_code(plain).0.as_deref(), Some("SecretNotFound"));
         assert_eq!(error_code(b"not json"), (None, None));
         let log_analytics = br#"{"error":{"code":"BadArgumentError","message":"outer","innererror":{"code":"SemanticError","message":"Failed to resolve table 'KeyringAudit_CL'","innererror":{"code":"SEM0100","message":"inner"}}}}"#;
-        let (code, msg) = error_code(log_analytics);
+        let (code, outer, inner) = error_details(log_analytics);
         assert_eq!(code.as_deref(), Some("SEM0100"));
+        assert_eq!(outer.as_deref(), Some("outer"));
         assert!(
-            msg.as_deref()
+            inner
+                .as_deref()
                 .is_some_and(|m| m.contains("KeyringAudit_CL")),
-            "{msg:?}"
+            "{inner:?}"
         );
+        assert_eq!(error_code(log_analytics).1.as_deref(), Some("outer"));
     }
 
     #[test]

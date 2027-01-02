@@ -240,6 +240,7 @@ fn held() -> AzureError {
         status: 409,
         code: Some(HELD_CODE.into()),
         message: None,
+        inner_message: None,
     }
 }
 
@@ -248,6 +249,7 @@ fn requested() -> AzureError {
         status: 409,
         code: Some(REQUESTED_CODE.into()),
         message: None,
+        inner_message: None,
     }
 }
 
@@ -256,6 +258,7 @@ fn tired() -> AzureError {
         status: 429,
         code: Some(TIRED_CODE.into()),
         message: None,
+        inner_message: None,
     }
 }
 
@@ -264,6 +267,7 @@ fn unavailable() -> AzureError {
         status: 503,
         code: Some(UNAVAILABLE_CODE.into()),
         message: None,
+        inner_message: None,
     }
 }
 
@@ -1778,6 +1782,7 @@ mod tests {
                                         status: 403,
                                         code: None,
                                         message: None,
+                                        inner_message: None,
                                     }),
                                     _ => Ok(()),
                                 }
@@ -1841,6 +1846,7 @@ mod tests {
                 status: 403,
                 code: Some("ForbiddenByRbac".into()),
                 message: None,
+                inner_message: None,
             })
         };
         for n in 0..MOST_FRUITLESS {

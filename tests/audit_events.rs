@@ -1695,7 +1695,38 @@ async fn access_csv_preserves_azure_reason_code_in_audit_event() {
     assert_eq!(ev["outcome"], "denied", "{ev}");
     assert_eq!(ev["reason_code"], "AuthorizationFailed", "{ev}");
 
-    // 3. Vault not listed in Resource Graph (no Azure error) -> HTTP 403, outcome=denied.
+    // 3. Parallel ARM failure: 403 on roleAssignments alongside an ignored
+    // 400 AadPremiumLicenseRequired on eligible assignments must record
+    // denied/AuthorizationFailed regardless of which parallel call finishes last.
+    for delay_eligible in [true, false] {
+        let w = support::world().await;
+        *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+        {
+            let mut m = w.arm.state.authz.lock().unwrap();
+            m.assignments_forbidden = true;
+            m.eligible_status = Some(400);
+            m.eligible_code = Some("AadPremiumLicenseRequired");
+            if delay_eligible {
+                m.eligible_delay = std::time::Duration::from_millis(60);
+            } else {
+                m.assignments_delay = std::time::Duration::from_millis(60);
+            }
+        }
+        let res = w.get("/v/kv-test/access.csv").await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let ev = capture.one_event("access.csv parallel 403 + 400");
+        assert_eq!(ev["action"], "export.csv", "{ev}");
+        assert_eq!(
+            ev["outcome"], "denied",
+            "delay_eligible={delay_eligible}: {ev}"
+        );
+        assert_eq!(
+            ev["reason_code"], "AuthorizationFailed",
+            "delay_eligible={delay_eligible}: {ev}"
+        );
+    }
+
+    // 4. Vault not listed in Resource Graph (no Azure error) -> HTTP 403, outcome=denied.
     let w = support::world().await;
     w.arm.state.vaults.lock().unwrap().clear();
     let res = w.get("/v/kv-test/access.csv").await;
@@ -1703,4 +1734,5 @@ async fn access_csv_preserves_azure_reason_code_in_audit_event() {
     let ev = capture.one_event("access.csv unlisted vault");
     assert_eq!(ev["action"], "export.csv", "{ev}");
     assert_eq!(ev["outcome"], "denied", "{ev}");
+    assert_eq!(ev["reason_code"], "not_listed", "{ev}");
 }

@@ -280,10 +280,10 @@ struct Queue {
     /// (confirmed by 204 or recorded as a failure). Keeps `reserve()`,
     /// `degraded()` and `/healthz/audit` in lockstep with no lock-gap race.
     probe_pending: bool,
-    /// Copy of the startup `settings.applied` row kept until the first HTTP
-    /// 204 confirms the sink, so cold-start 400/404 rejections automatically
-    /// re-probe on backoff and recover once the DCR/table is fixed.
-    startup_probe: Option<Vec<u8>>,
+    /// True when `rows.front()` is the single kept row from a rejected batch
+    /// (`400`/`404`/etc.), sent alone on backoff until a 204 confirms or a
+    /// second refusal occurs with newer rows waiting behind it.
+    rejected_probe: bool,
     /// The sender has ended.
     closed: bool,
 }
@@ -319,14 +319,10 @@ impl Drop for Reservation {
     }
 }
 
-/// When sending started failing and when the last failure happened.
+/// When sending started failing; cleared only by the next HTTP 204.
 #[derive(Clone, Copy)]
 struct Failing {
     since: Instant,
-    last: Instant,
-    /// True while a batch is actively retrying (not idle after an isolated
-    /// rejected batch).
-    retrying: bool,
 }
 
 pub struct AuditSink {
@@ -359,6 +355,12 @@ enum Sent {
     /// Try again after this long.
     Retry(Duration),
     /// The batch was refused for good.
+    Rejected,
+}
+
+/// How [`AuditSink::deliver`] finished one batch.
+enum Delivery {
+    Ok,
     Rejected,
 }
 
@@ -409,9 +411,6 @@ impl AuditSink {
             q.flush_soon = true;
             if q.last_confirmed.is_none() {
                 q.probe_pending = true;
-                if q.startup_probe.is_none() {
-                    q.startup_probe = q.rows.front().map(|(_, row)| row.clone());
-                }
             }
             drop(q);
             self.wake.notify_one();
@@ -489,23 +488,9 @@ impl AuditSink {
         self.is_degraded_locked(&q)
     }
 
-    fn degraded_for(&self) -> Duration {
-        self.tuning
-            .degraded_after
-            .saturating_mul(10)
-            .max(Duration::from_secs(600))
-    }
-
     fn degraded_sender(&self, ever_confirmed: bool) -> bool {
-        let degraded_for = self.degraded_for();
-        lock(&self.failing).is_some_and(|f| {
-            let cold_start_failing = !ever_confirmed;
-            let retrying_too_long = f.retrying && f.since.elapsed() >= self.tuning.degraded_after;
-            let repeated_rejects = f.last.saturating_duration_since(f.since)
-                >= self.tuning.degraded_after
-                && f.last.elapsed() < degraded_for;
-            cold_start_failing || retrying_too_long || repeated_rejects
-        })
+        lock(&self.failing)
+            .is_some_and(|f| !ever_confirmed || f.since.elapsed() >= self.tuning.degraded_after)
     }
 
     pub fn health(&self) -> Health {
@@ -564,7 +549,7 @@ impl AuditSink {
         let mut q = lock(&self.queue);
         q.closed = true;
         q.probe_pending = false;
-        q.startup_probe = None;
+        q.rejected_probe = false;
         std::mem::take(&mut q.rows).len() + std::mem::take(&mut q.in_flight)
     }
 
@@ -573,73 +558,48 @@ impl AuditSink {
         let mut next_probe: Option<Instant> = None;
         let mut probe_backoff = self.tuning.backoff_first;
         'outer: loop {
-            // On the timer, send everything. When woken by a full batch,
-            // send only full batches and leave the rest for the timer.
-            let sleep_for = next_probe.map_or(self.tuning.flush_every, |at| {
-                self.tuning
-                    .flush_every
-                    .min(at.saturating_duration_since(Instant::now()))
-            });
-            let timed = tokio::select! {
-                () = tokio::time::sleep(sleep_for) => true,
-                () = self.wake.notified() => false,
-                _ = stop.wait_for(|s| *s) => break,
+            // While backing off after a rejection, wait until the probe timer
+            // fires (or shutdown) so bursts of events don't hammer a broken
+            // rule. Otherwise flush on `flush_every` or when woken by a full
+            // batch / startup probe.
+            let timed = if let Some(at) = next_probe {
+                let wait = at.saturating_duration_since(Instant::now());
+                tokio::select! {
+                    () = tokio::time::sleep(wait) => true,
+                    _ = stop.wait_for(|s| *s) => break,
+                }
+            } else {
+                tokio::select! {
+                    () = tokio::time::sleep(self.tuning.flush_every) => true,
+                    () = self.wake.notified() => false,
+                    _ = stop.wait_for(|s| *s) => break,
+                }
             };
+            next_probe = None;
             let flush_soon = std::mem::take(&mut lock(&self.queue).flush_soon);
             let flush_all = timed || flush_soon;
-            let mut delivered_any = false;
             loop {
-                if !flush_all && lock(&self.queue).rows.len() < self.tuning.batch_max {
+                let has_probe = lock(&self.queue).rejected_probe;
+                if !flush_all && !has_probe && lock(&self.queue).rows.len() < self.tuning.batch_max
+                {
                     break;
                 }
-                let Some(batch) = self.next_batch() else {
+                let Some((batch, is_probe)) = self.next_batch() else {
                     break;
                 };
-                delivered_any = true;
-                if let Err(until) = self.deliver(batch, None, &mut stop).await {
-                    retry_not_before = until;
-                    break 'outer;
-                }
-            }
-            if *stop.borrow() {
-                break;
-            }
-            // If the cold-start probe was rejected (400/404) and no batch has
-            // been confirmed yet, periodically re-probe with the startup row
-            // so the sink recovers automatically once the DCR/table is fixed.
-            let needs_probe = {
-                let q = lock(&self.queue);
-                q.last_confirmed.is_none() && q.startup_probe.is_some()
-            };
-            if !needs_probe {
-                next_probe = None;
-            } else if delivered_any && next_probe.is_none() {
-                next_probe = Some(Instant::now() + probe_backoff);
-                probe_backoff = (probe_backoff * 2).min(self.tuning.backoff_max);
-            } else if next_probe.is_some_and(|at| Instant::now() >= at) {
-                let probe_row = {
-                    let mut q = lock(&self.queue);
-                    if q.last_confirmed.is_none() {
-                        q.startup_probe.clone().inspect(|_| {
-                            q.in_flight = 1;
-                        })
-                    } else {
-                        None
+                match self.deliver(batch, is_probe, None, &mut stop).await {
+                    Ok(Delivery::Ok) => {
+                        probe_backoff = self.tuning.backoff_first;
                     }
-                };
-                if let Some(row) = probe_row {
-                    if let Err(until) = self.deliver(vec![row], None, &mut stop).await {
+                    Ok(Delivery::Rejected) => {
+                        next_probe = Some(Instant::now() + probe_backoff);
+                        probe_backoff = (probe_backoff * 2).min(self.tuning.backoff_max);
+                        break;
+                    }
+                    Err(until) => {
                         retry_not_before = until;
                         break 'outer;
                     }
-                    if lock(&self.queue).last_confirmed.is_some() {
-                        next_probe = None;
-                    } else {
-                        next_probe = Some(Instant::now() + probe_backoff);
-                        probe_backoff = (probe_backoff * 2).min(self.tuning.backoff_max);
-                    }
-                } else {
-                    next_probe = None;
                 }
             }
             if *stop.borrow() {
@@ -660,13 +620,13 @@ impl AuditSink {
                 tokio::time::sleep(wait).await;
             }
         }
-        while let Some(batch) = self.next_batch() {
+        while let Some((batch, is_probe)) = self.next_batch() {
             if Instant::now() >= deadline {
                 self.drop_in_flight(&self.counts.dropped_at_shutdown);
                 continue;
             }
             if self
-                .deliver(batch, Some(deadline), &mut stop)
+                .deliver(batch, is_probe, Some(deadline), &mut stop)
                 .await
                 .is_err()
             {
@@ -687,9 +647,18 @@ impl AuditSink {
     }
 
     /// Take the next batch off the queue: at most `batch_max` rows and
-    /// `max_body_bytes` of JSON. A row too big to ever send is dropped.
-    fn next_batch(&self) -> Option<Vec<Vec<u8>>> {
+    /// `max_body_bytes` of JSON. A kept rejected probe row is always sent alone
+    /// so it is never mixed with newer rows. A row too big to ever send is
+    /// dropped.
+    fn next_batch(&self) -> Option<(Vec<Vec<u8>>, bool)> {
         let mut q = lock(&self.queue);
+        if q.rejected_probe {
+            q.rejected_probe = false;
+            if let Some((_, row)) = q.rows.pop_front() {
+                q.in_flight = 1;
+                return Some((vec![row], true));
+            }
+        }
         let mut batch = Vec::new();
         // `[` and `]`.
         let mut size = 2;
@@ -708,7 +677,7 @@ impl AuditSink {
             batch.push(q.rows.pop_front().expect("row at front").1);
         }
         q.in_flight = batch.len();
-        (!batch.is_empty()).then_some(batch)
+        (!batch.is_empty()).then_some((batch, false))
     }
 
     // A status snapshot must never show a batch both waiting and lost.
@@ -725,9 +694,10 @@ impl AuditSink {
     async fn deliver(
         &self,
         batch: Vec<Vec<u8>>,
+        is_probe: bool,
         deadline: Option<Instant>,
         stop: &mut watch::Receiver<bool>,
-    ) -> Result<(), Option<Instant>> {
+    ) -> Result<Delivery, Option<Instant>> {
         let (batch, body) = match tokio::task::spawn_blocking(move || {
             let res = gzip_array(&batch);
             (batch, res)
@@ -738,7 +708,7 @@ impl AuditSink {
             _ => {
                 tracing::warn!("audit sink: could not compress a batch");
                 self.drop_in_flight(&self.counts.dropped_rejected);
-                return Ok(());
+                return Ok(Delivery::Rejected);
             }
         };
         let mut backoff = self.tuning.backoff_first;
@@ -763,32 +733,44 @@ impl AuditSink {
                     q.last_confirmed = Some(SystemTime::now());
                     q.in_flight = 0;
                     q.probe_pending = false;
-                    q.startup_probe = None;
                     self.counts
                         .sent
                         .fetch_add(batch.len() as u64, Ordering::Relaxed);
-                    return Ok(());
+                    return Ok(Delivery::Ok);
                 }
                 Sent::Rejected => {
-                    // Track rejected batches without letting a single isolated
-                    // refusal permanently degrade an idle sink once established:
-                    // on cold start (before any batch is confirmed) any refusal
-                    // degrades immediately; afterwards repeated rejections
-                    // spanning `degraded_after` degrade it, and the next
-                    // accepted batch clears the state.
-                    self.note_failure(false);
-                    {
-                        let mut q = lock(&self.queue);
-                        q.probe_pending = false;
-                        let dropped = std::mem::take(&mut q.in_flight);
+                    // Stay failing until a genuine HTTP 204 confirms delivery.
+                    // Keep one row at the front of the queue to probe on
+                    // backoff without counting it as lost unless it is later
+                    // discarded (for example on shutdown, or after a second
+                    // refusal when newer rows are waiting behind it).
+                    self.note_failure();
+                    let mut q = lock(&self.queue);
+                    q.probe_pending = false;
+                    q.in_flight = 0;
+                    if deadline.is_some() {
                         self.counts
                             .dropped_rejected
-                            .fetch_add(dropped as u64, Ordering::Relaxed);
+                            .fetch_add(batch.len() as u64, Ordering::Relaxed);
+                    } else if is_probe && !q.rows.is_empty() {
+                        self.counts.dropped_rejected.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        let mut iter = batch.into_iter();
+                        if let Some(first) = iter.next() {
+                            let extras = iter.len();
+                            if extras > 0 {
+                                self.counts
+                                    .dropped_rejected
+                                    .fetch_add(extras as u64, Ordering::Relaxed);
+                            }
+                            q.rows.push_front((true, first));
+                            q.rejected_probe = true;
+                        }
                     }
-                    return Ok(());
+                    return Ok(Delivery::Rejected);
                 }
                 Sent::Retry(after) => {
-                    self.note_failure(true);
+                    self.note_failure();
                     let wait = if after.is_zero() { backoff } else { after };
                     backoff = (backoff * 2).min(self.tuning.backoff_max);
                     match deadline {
@@ -810,6 +792,7 @@ impl AuditSink {
                                     // before the endpoint said to.
                                     let mut q = lock(&self.queue);
                                     q.in_flight = 0;
+                                    q.rejected_probe = is_probe;
                                     for row in batch.into_iter().rev() {
                                         q.rows.push_front((true, row));
                                     }
@@ -823,27 +806,12 @@ impl AuditSink {
         }
     }
 
-    fn note_failure(&self, retrying: bool) {
+    fn note_failure(&self) {
         self.counts.failed_attempts.fetch_add(1, Ordering::Relaxed);
-        let now = Instant::now();
-        let degraded_for = self.degraded_for();
         let mut f = lock(&self.failing);
-        match f.as_mut() {
-            Some(state) => {
-                if !state.retrying && now.saturating_duration_since(state.last) >= degraded_for {
-                    state.since = now;
-                }
-                state.last = now;
-                state.retrying = retrying;
-            }
-            None => {
-                *f = Some(Failing {
-                    since: now,
-                    last: now,
-                    retrying,
-                });
-            }
-        }
+        f.get_or_insert(Failing {
+            since: Instant::now(),
+        });
     }
 
     async fn send(&self, body: &[u8]) -> Sent {
@@ -992,7 +960,8 @@ mod tests {
         drop(restored);
         ev.item_name = Some("protected".into());
         in_flight.commit(&ev);
-        let batch = sink.next_batch().unwrap();
+        let (batch, is_probe) = sink.next_batch().unwrap();
+        assert!(!is_probe);
         assert_eq!(batch.len(), 2);
         let protected: Value = serde_json::from_slice(&batch[1]).unwrap();
         assert_eq!(protected["ItemName"], "protected");
@@ -1117,5 +1086,50 @@ mod tests {
             .read_to_string(&mut out)
             .unwrap();
         assert_eq!(out, r#"[{"a":1},{"b":2}]"#);
+    }
+
+    #[tokio::test]
+    async fn rejected_sink_stays_degraded_past_eleven_minutes_without_204() {
+        let http = crate::http::local_client().unwrap();
+        let identity = Arc::new(ManagedIdentityTokens::new_imds(
+            String::new(),
+            "fixture".into(),
+            http.clone(),
+        ));
+        let sink = AuditSink::start(
+            String::new(),
+            Tuning {
+                flush_every: Duration::from_secs(3600),
+                degraded_after: Duration::from_secs(60),
+                ..Default::default()
+            },
+            identity,
+            http,
+        );
+        // Simulate an established sink (one prior 204) whose first rejection
+        // happened 11 minutes ago.
+        lock(&sink.queue).last_confirmed = Some(SystemTime::now());
+        let eleven_min_ago = Instant::now() - Duration::from_secs(11 * 60);
+        *lock(&sink.failing) = Some(Failing {
+            since: eleven_min_ago,
+        });
+
+        // Busy-then-silent for 11 minutes: must stay degraded and refuse reserve().
+        assert!(sink.degraded());
+        assert!(sink.health().degraded);
+        assert!(sink.reserve().is_none());
+
+        // Quiet site getting another failure 11 minutes later: `since` must NOT
+        // reset, so it stays degraded until a genuine 204 clears `failing`.
+        sink.note_failure();
+        assert_eq!(lock(&sink.failing).unwrap().since, eleven_min_ago);
+        assert!(sink.degraded());
+        assert!(sink.reserve().is_none());
+
+        // Only a 204 (clearing `failing`) reopens the sink.
+        *lock(&sink.failing) = None;
+        assert!(!sink.degraded());
+        assert!(sink.reserve().is_some());
+        sink.shutdown().await;
     }
 }

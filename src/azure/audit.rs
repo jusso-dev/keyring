@@ -1525,11 +1525,13 @@ mod tests {
             status: 400,
             code: Some("SEM0100".into()),
             message: None,
+            inner_message: None,
         };
         let refused = || AzureError::Status {
             status: 403,
             code: None,
             message: None,
+            inner_message: None,
         };
 
         let (got, asked_for) = asked(Ok(OLD), None).await;

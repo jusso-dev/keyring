@@ -824,6 +824,7 @@ pub(crate) async fn confirm(
                             status: 409,
                             code: Some("ObjectIsDeletedButRecoverable".into()),
                             message: None,
+                            inner_message: None,
                         }
                         .into());
                     }
@@ -831,6 +832,7 @@ pub(crate) async fn confirm(
                         status: 412,
                         code: None,
                         message: None,
+                        inner_message: None,
                     }
                     .into());
                 }
@@ -849,6 +851,7 @@ pub(crate) async fn confirm(
                         status: 422,
                         code: Some("DatesClash".into()),
                         message: None,
+                        inner_message: None,
                     }
                     .into());
                 }
@@ -858,6 +861,7 @@ pub(crate) async fn confirm(
                         status: 422,
                         code: Some("TagLimit".into()),
                         message: None,
+                        inner_message: None,
                     }
                     .into());
                 }
@@ -1013,6 +1017,7 @@ mod tests {
                         status: 403,
                         code: None,
                         message: None,
+                        inner_message: None,
                     }
                     .into())
                 } else {
@@ -1043,6 +1048,7 @@ mod tests {
             status,
             code: Some(code.into()),
             message: Some("private detail".into()),
+            inner_message: None,
         };
         let token = AzureError::Token(crate::azure::token::TokenError::SignInAgain);
         for (error, written, says) in [
