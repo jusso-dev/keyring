@@ -50,6 +50,9 @@ pub struct Config {
     pub session_secret: Secret,
     /// Agency-authorised marking on human-readable outputs. Off by default.
     pub marking: Option<crate::marking::Marking>,
+    /// Optional Entra object ID (UUID) of the agency break-glass account.
+    /// Off by default.
+    pub emergency_account_oid: Option<String>,
     /// How long a session can go without user activity.
     pub session_idle: Duration,
     /// Maximum lifetime from sign-in, regardless of activity.
@@ -627,6 +630,21 @@ impl Config {
                 .as_deref()
                 .map(crate::marking::Marking::parse)
                 .transpose()?,
+            emergency_account_oid: match get("KEYRING_EMERGENCY_ACCOUNT_OID") {
+                Some(raw) => {
+                    let trimmed = raw.trim();
+                    if !is_guid(trimmed) {
+                        return Err(ConfigError::Invalid {
+                            name: "KEYRING_EMERGENCY_ACCOUNT_OID",
+                            reason:
+                                "must be a GUID (for example 00000000-0000-0000-0000-000000000000)"
+                                    .into(),
+                        });
+                    }
+                    Some(trimmed.to_ascii_lowercase())
+                }
+                None => None,
+            },
             session_idle: Duration::from_secs(session_idle * 60),
             session_max: Duration::from_secs(session_max * 60),
             allow_purge,
@@ -1510,6 +1528,38 @@ pub(crate) mod tests {
                 load(&env),
                 Err(ConfigError::Invalid {
                     name: "KEYRING_PROTECTIVE_MARKING",
+                    ..
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn emergency_account_oid_must_be_a_guid_when_set() {
+        let mut env = sample_env();
+        assert!(load(&env).unwrap().emergency_account_oid.is_none());
+        env.insert(
+            "KEYRING_EMERGENCY_ACCOUNT_OID",
+            "33333333-3333-4333-8333-333333333333".into(),
+        );
+        assert_eq!(
+            load(&env).unwrap().emergency_account_oid.as_deref(),
+            Some("33333333-3333-4333-8333-333333333333")
+        );
+        env.insert(
+            "KEYRING_EMERGENCY_ACCOUNT_OID",
+            "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE".into(),
+        );
+        assert_eq!(
+            load(&env).unwrap().emergency_account_oid.as_deref(),
+            Some("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+        );
+        for bad in ["not-a-guid", "admin@example.com", "33333333-3333"] {
+            env.insert("KEYRING_EMERGENCY_ACCOUNT_OID", bad.into());
+            assert!(matches!(
+                load(&env),
+                Err(ConfigError::Invalid {
+                    name: "KEYRING_EMERGENCY_ACCOUNT_OID",
                     ..
                 })
             ));

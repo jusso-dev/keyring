@@ -18,7 +18,7 @@ Walked Keyring as a new customer from [docs/get-started.md](get-started.md), [do
 - `docs/get-started.md` and `README.md` omitted `/auth/signed-out` from the local redirect URIs and did not warn against opening `http://127.0.0.1:3000` when `APP_BASE_URL` is `http://localhost:3000`.
 - `CHANGELOG.md` ("Upgrading from 1.0.0") and SOP 12 listed only three settings ignored on rollback to `v1.0.0`, omitting `KEYRING_SESSION_IDLE_MINUTES`, `KEYRING_SESSION_MAX_MINUTES`, `KEYRING_AUDIT_MINIMISE` (silent data-minimisation regression), and `KEYRING_PROTECTIVE_MARKING` (silent loss of markings).
 - SOP 12 omitted upgrading `KeyringAudit_CL` / DCR before the app and omitted linking [verify-release.md](assurance/verify-release.md); SOP 17 omitted assigning **Key Vault Secrets Officer** on a fresh RBAC config vault before `az keyvault secret set`; `docs/deploy.md` omitted `protectiveMarking` and `auditMinimise` from the parameter tables and nested `Concurrent writes` under `Removing`.
-- During Phase 5b, `/healthz/audit` printed `queued=0` while a failing batch was in flight retrying and omitted `last_confirmed`, addressed in the follow-up readiness commit.
+- During Phase 5b, `/healthz/audit` printed `queued=0` while a failing batch was in flight retrying and omitted `last_confirmed`; `/healthz/audit` now reports `in_flight` and `last_confirmed`.
 
 **Not tested in this rehearsal:** real Microsoft Entra ID sign-in/MFA/revocation, live Azure Key Vault/ARM/Log Analytics/ACS services, private networking/DNS, physical printing, and human screen-reader use.
 
@@ -80,7 +80,7 @@ All suites below run against local stand-ins (`tests/support/`) and static check
 | --- | --- | --- |
 | Docs source-file check | Every backticked path under `src/` in `README.md`, `SECURITY.md`, and `docs/` exists on disk | Pass |
 | `cargo fmt --all --check` & `cargo clippy --locked --all-targets -- -D warnings` | Formatting and lints across all targets (`RUSTFLAGS=-D warnings`) | Pass |
-| `cargo test --locked -- --test-threads=6` (2,092 tests) | Unit, integration, property, concurrency, fault-injection (slow/down Azure mid-request, 429 retry, 5xx rollback, write-lock conflicts between two editors and skewed replica clocks, per-user concurrency caps), upgrade/restart behavior, access requests, bulk changes, reports, roles, OIDC/OBO, no-secrets-in-logs, audit truth, PKCS#12/PEM, password policy, sharing | Pass (0 failures) |
+| `cargo test --locked -- --test-threads=6` (2,092 tests) | Unit, integration, property, concurrency, fault-injection (slow/down Azure mid-request, 429 retry, 5xx rollback, write-lock conflicts between two editors and skewed replica clocks, per-user concurrency caps), upgrade/restart behaviour, access requests, bulk changes, reports, roles, OIDC/OBO, no-secrets-in-logs, audit truth, PKCS#12/PEM, password policy, sharing | Pass (0 failures) |
 | Browser script tests (`tests/js/`) | 91 JS unit/DOM checks across reveal, copy, clipboard clear, filter, select-all, pins, tags, idle notice | Pass (91/91) |
 | Reveal & clipboard oracle (`@tanstack/oracles`) | `npm run lint:oracles` and mutation gap check across `static/app.js` | Pass (0 gaps across 451 mutants) |
 | Bicep builds & evaluation (`tools/bicep/check.py`) | All `.bicep` / `.bicepparam` templates, feature combinations (`audit-ci`, `notify-ci`, `cvm-ci`, `keyring-ci`, `sentinel/all-ci`), and 88 deployment parameter combinations across App Service, Container Apps, and VM | Pass (88/88) |

@@ -450,6 +450,25 @@ impl HealthWatch {
         self.prune(now);
     }
 
+    /// Alert administrators immediately when the configured emergency account
+    /// (`KEYRING_EMERGENCY_ACCOUNT_OID`) signs in.
+    pub fn emergency_sign_in(&self, at: SystemTime) {
+        let when = crate::audit::rfc3339_millis(at);
+        tracing::warn!(
+            time = %when,
+            "health: configured emergency account signed in; emailing the admins"
+        );
+        let n = Notice::plain("Emergency account signed in to Keyring")
+            .footer(HEALTH_FOOTER)
+            .line("The Entra ID account configured in KEYRING_EMERGENCY_ACCOUNT_OID signed in to Keyring.")
+            .line("Confirm the sign-in was authorised for an active incident. Review Keyring, Entra ID and Key Vault audit logs, rotate the emergency account credentials after use and restart Keyring when the incident closes.")
+            .link(
+                format!("{}/status", self.settings.base_url),
+                "Open Status in Keyring",
+            );
+        let _ = self.notifier.enqueue(self.to_admins(n));
+    }
+
     fn check_sink(&self, now: SystemTime) {
         let Some(sink) = &self.sink else { return };
         let h = sink.health();

@@ -140,6 +140,7 @@ define_actions! {
     ShareGrant => ("share.grant", "Share secret"),
     ShareRevoke => ("share.revoke", "Revoke share"),
     SessionSignIn => ("session.sign_in", "Sign in"),
+    SessionEmergencySignIn => ("session.emergency_sign_in", "Emergency account sign in"),
     SessionSignInFailed => ("session.sign_in_failed", "Sign in (refused)"),
     SessionSignInRequired => ("session.sign_in_required", "Sign-in required"),
     SessionSignOut => ("session.sign_out", "Sign out"),
@@ -198,6 +199,7 @@ impl Action {
             | Self::ShareGrant
             | Self::ShareRevoke
             | Self::SessionSignIn
+            | Self::SessionEmergencySignIn
             | Self::SessionSignInFailed
             | Self::SessionSignInRequired
             | Self::SessionSignOut
@@ -450,7 +452,7 @@ pub fn settings_applied(state: &AppState) {
     let c = &state.config;
     let mut event = AuditEvent::new(Action::SettingsApplied, Outcome::Success);
     event.target = Some(format!(
-        "idle_minutes={} max_minutes={} audit_sink={} audit_required={} audit_minimise={} purge={} sharing={} owner_required={} step_up={} trusted_proxy_hops={} reason={:?} ticket_required={} password_policy={} share_max_days={} notify={}",
+        "idle_minutes={} max_minutes={} audit_sink={} audit_required={} audit_minimise={} purge={} sharing={} owner_required={} step_up={} trusted_proxy_hops={} reason={:?} ticket_required={} password_policy={} share_max_days={} notify={} protective_marking={} emergency_account={}",
         c.session_idle.as_secs() / 60,
         c.session_max.as_secs() / 60,
         c.audit_sink.is_some(),
@@ -466,6 +468,8 @@ pub fn settings_applied(state: &AppState) {
         c.password_policy.is_on(),
         c.share_max_days,
         c.notify.is_some(),
+        c.marking.map_or("off", |m| m.label()),
+        c.emergency_account_oid.is_some(),
     ));
     record(event, state.audit_sink.as_deref());
 }

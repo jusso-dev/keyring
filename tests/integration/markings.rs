@@ -17,6 +17,7 @@ async fn markings_follow_the_installation_across_output_formats() {
         for url in [
             "/auth/signed-out",
             "/status",
+            "/about",
             "/no-such-route",
             "/reports/executive/export?white_label=true",
         ] {
@@ -28,7 +29,17 @@ async fn markings_follow_the_installation_across_output_formats() {
                 "{url} with {label:?}"
             );
             if !label.is_empty() {
-                assert_eq!(html.matches(&format!(">{label}</")).count(), 2);
+                assert_eq!(
+                    html.matches(&format!("class=\"protective-marking\">{label}</"))
+                        .count(),
+                    2,
+                    "{url}"
+                );
+                assert_eq!(
+                    html.matches(&format!(">{label}</")).count(),
+                    if url == "/about" { 3 } else { 2 },
+                    "{url}"
+                );
             }
         }
         for url in [

@@ -205,7 +205,7 @@ Use the person's Entra object ID and tenant, including any guest identities. Rec
 
 **Agency's task.** Configure and test failed sign-in limits, recovery, alerts and any administrator-imposed blocks in Entra. Keyring receives the sign-in result and has no password counter or local unlock command. Its **Lock** button ends a browser session only.
 
-Assign a named emergency identity and custodians under agency policy. Keep it out of routine use. Configure detection and alerts to the other administrators in Entra and the monitoring system. Verify they fire in an exercise. Keyring records an ordinary sign-in and the actions it audits, without a dedicated emergency-account flag or alert. After use, review the logs, revoke sessions, rotate the credentials, restore the emergency controls and retest.
+Assign a named emergency identity and custodians under agency policy. Keep it out of routine use. Configure detection and alerts to the other administrators in Entra and the monitoring system. Verify they fire in an exercise. Optionally set `KEYRING_EMERGENCY_ACCOUNT_OID` (or template parameter `emergencyAccountOid` / `emergency_account_oid`) to the break-glass account's Entra object ID: Keyring then writes a dedicated `session.emergency_sign_in` audit event on sign-in, displays a `Needs action.` banner to signed-in users and on `/status` for that process lifetime, and sends a priority `health` email to `KEYRING_NOTIFY_ADMINS` when health notices are enabled. Because process state resets on restart, keep Entra ID sign-in alerting as the primary control. After use, review the logs, revoke sessions, rotate the credentials, restart Keyring once the incident closes, restore the emergency controls and retest.
 
 ---
 

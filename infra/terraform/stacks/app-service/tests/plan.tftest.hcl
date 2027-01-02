@@ -374,3 +374,22 @@ run "unknown_marking" {
   }
   expect_failures = [var.protective_marking]
 }
+
+run "emergency_account_oid_reaches_keyring" {
+  command = plan
+  variables {
+    emergency_account_oid = "eeeeeeee-0000-0000-0000-000000000001"
+  }
+  assert {
+    condition     = local.app_settings["KEYRING_EMERGENCY_ACCOUNT_OID"] == "eeeeeeee-0000-0000-0000-000000000001"
+    error_message = "The emergency account OID must reach Keyring."
+  }
+}
+
+run "emergency_account_oid_must_be_a_guid" {
+  command = plan
+  variables {
+    emergency_account_oid = "not-a-guid"
+  }
+  expect_failures = [var.emergency_account_oid]
+}

@@ -1608,3 +1608,68 @@ async fn sign_in_links_are_separate_from_refused_form_posts() {
         assert!(!query.contains("no_session"));
     }
 }
+
+#[tokio::test]
+async fn healthz_audit_reports_in_flight_and_last_confirmed() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = sink_world(&ingest, &identity, false).await;
+    let sink = w.state.audit_sink.clone().unwrap();
+
+    let (status, before) = health(&w).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(before.contains("in_flight=0\n"), "{before}");
+    assert!(before.contains("last_confirmed=unknown\n"), "{before}");
+
+    *ingest.state.always.lock().unwrap() = Some(503);
+    sink.enqueue(&event(1));
+    until("retrying in flight", || sink.health().failed_attempts > 0).await;
+    let (_, retrying) = health(&w).await;
+    assert!(retrying.contains("in_flight=1\n"), "{retrying}");
+    assert!(retrying.contains("last_confirmed=unknown\n"), "{retrying}");
+
+    *ingest.state.always.lock().unwrap() = None;
+    until("confirmed", || sink.health().sent == 1).await;
+    let (status, confirmed) = health(&w).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(confirmed.contains("in_flight=0\n"), "{confirmed}");
+    assert!(confirmed.contains("last_confirmed=20"), "{confirmed}");
+    assert!(!confirmed.contains("last_confirmed=unknown"), "{confirmed}");
+    sink.shutdown().await;
+}
+
+#[tokio::test]
+async fn settings_applied_includes_protective_marking_and_emergency_account() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let mut extra = sink_settings(&ingest, &identity);
+    extra.push(("KEYRING_PROTECTIVE_MARKING", "OFFICIAL".to_owned()));
+    extra.push((
+        "KEYRING_EMERGENCY_ACCOUNT_OID",
+        "eeeeeeee-0000-0000-0000-000000000002".to_owned(),
+    ));
+    let w = sink_world_with(extra).await;
+    keyring::audit::settings_applied(&w.state);
+    w.state.audit_sink.as_ref().unwrap().shutdown().await;
+    let rows = ingest.state.rows();
+    let applied = rows
+        .iter()
+        .find(|r| r["Action"] == "settings.applied")
+        .expect("settings.applied row");
+    let target = applied["AuditTarget"].as_str().unwrap();
+    assert!(target.contains("protective_marking=OFFICIAL"), "{target}");
+    assert!(target.contains("emergency_account=true"), "{target}");
+
+    let ingest2 = ingestion::start().await;
+    let w2 = sink_world(&ingest2, &identity, false).await;
+    keyring::audit::settings_applied(&w2.state);
+    w2.state.audit_sink.as_ref().unwrap().shutdown().await;
+    let rows2 = ingest2.state.rows();
+    let applied2 = rows2
+        .iter()
+        .find(|r| r["Action"] == "settings.applied")
+        .expect("settings.applied row");
+    let target2 = applied2["AuditTarget"].as_str().unwrap();
+    assert!(target2.contains("protective_marking=off"), "{target2}");
+    assert!(target2.contains("emergency_account=false"), "{target2}");
+}

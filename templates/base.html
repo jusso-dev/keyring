@@ -36,6 +36,7 @@
     <div class="account">
       <span class="account-name">{{ icons::icon("myaccess", "account-icon") }}<span>{{ user.name }}</span></span>
       <a href="/status">Status</a>
+      <a href="/about">About</a>
       <form method="post" action="/auth/lock" data-pins-clear data-signs-out>
         <input type="hidden" name="csrf" value="{{ user.csrf }}">
         <button type="submit" class="button-link">Lock</button>
@@ -91,6 +92,9 @@
       {%- block sign_in_again %}{% if let Some(url) = shell.sign_in_again() %}
       <p class="notice notice-warn">Your organisation wants a fresh sign-in before Keyring can reach everything on this page. <a href="{{ url }}">Sign in again</a></p>
       {% endif %}{% endblock %}
+      {% if let Some(notice) = shell.emergency_notice %}
+      <p class="notice notice-warn"><strong>Needs action.</strong> {{ notice }}</p>
+      {% endif %}
       {% if let Some(flash) = shell.flash %}
       {#- Present when the page loads, so no live role: the script focuses it
           instead, the same as a form's error summary. -#}

@@ -371,6 +371,8 @@ async fn headers_on_every_kind_of_response() {
         "/defender.csv",
         "/search?q=db",
         "/generator",
+        "/status",
+        "/about",
         "/v/kv-test/audit",
         "/nope",
         "/auth/sign-in",
@@ -797,6 +799,92 @@ async fn oversized_azure_responses_are_capped() {
     assert!(html.contains("Key Vault"), "{html}");
 
     server.abort();
+}
+
+/// Optional integrations (Microsoft Graph, audit ingestion sink, ACS email)
+/// stay completely silent when not enabled in configuration.
+#[tokio::test]
+async fn optional_services_receive_zero_requests_when_disabled() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    async fn counting_server() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let app = axum::Router::new().fallback(move || {
+            let counter = counter.clone();
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), hits, handle)
+    }
+
+    let (graph_url, graph_hits, graph_srv) = counting_server().await;
+    let (ingest_url, ingest_hits, ingest_srv) = counting_server().await;
+    let (acs_url, acs_hits, acs_srv) = counting_server().await;
+
+    let w = support::world_configured(
+        vec![
+            ("KEYRING_TEST_GRAPH_URL", graph_url),
+            ("KEYRING_TEST_AUDIT_INGESTION_URL", ingest_url),
+            ("KEYRING_TEST_NOTIFY_ACS_URL", acs_url),
+        ],
+        |_| {},
+    )
+    .await;
+    assert!(!w.state.config.sharing);
+    assert!(w.state.audit_sink.is_none());
+    assert!(w.state.notifier.is_none());
+    w.kv.state.put("db-password", "synthetic-value");
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+
+    for path in [
+        "/",
+        "/vaults",
+        "/v/kv-test/secrets",
+        "/v/kv-test/secrets/db-password",
+        "/expiry",
+        "/status",
+        "/about",
+        "/healthz",
+        "/healthz/audit",
+        "/healthz/notify",
+    ] {
+        let res = w.get(path).await;
+        assert_eq!(res.status(), StatusCode::OK, "{path}");
+    }
+    let reveal = w.post("/v/kv-test/secrets/db-password/reveal", &[]).await;
+    assert_eq!(reveal.status(), StatusCode::OK);
+    // Sharing routes stay 404 and never call Graph.
+    let share = w.get("/v/kv-test/share/people?q=alex").await;
+    assert_eq!(share.status(), StatusCode::NOT_FOUND);
+
+    assert_eq!(
+        graph_hits.load(Ordering::SeqCst),
+        0,
+        "Graph called when sharing is off"
+    );
+    assert_eq!(
+        ingest_hits.load(Ordering::SeqCst),
+        0,
+        "Audit sink called when off"
+    );
+    assert_eq!(
+        acs_hits.load(Ordering::SeqCst),
+        0,
+        "ACS called when notify is off"
+    );
+
+    graph_srv.abort();
+    ingest_srv.abort();
+    acs_srv.abort();
 }
 
 /// Two operators opening the same secret concurrently and saving at the same

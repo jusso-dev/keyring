@@ -1951,3 +1951,212 @@ async fn lock_cancels_an_in_flight_sign_in() {
         StatusCode::NO_CONTENT
     );
 }
+
+#[tokio::test]
+async fn about_page_shows_version_licence_notices_and_support() {
+    let h = Harness::new().await;
+    let anon = h.get("/about", &[]).await;
+    assert_eq!(anon.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&anon), "/auth/sign-in?return_to=%2Fabout");
+
+    let (session, _) = h.sign_in("%2Fabout").await;
+    let res = h.get("/about", &[session]).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let html = body(res).await;
+    assert!(html.contains("<h1>About Keyring</h1>"), "{html}");
+    assert!(html.contains(env!("CARGO_PKG_VERSION")), "{html}");
+    assert!(html.contains("MIT Licence"), "{html}");
+    assert!(html.contains("Cargo.lock"), "{html}");
+    assert!(html.contains("behaviors.js"), "{html}");
+    assert!(html.contains("SECURITY.md"), "{html}");
+    assert!(html.contains("Fixes go into the newest release."), "{html}");
+}
+
+#[tokio::test]
+async fn emergency_account_sign_in_emits_audit_event_banner_status_and_health_email() {
+    use support::{acs, ingestion};
+
+    const EMERGENCY_OID: &str = "eeeeeeee-0000-0000-0000-000000000001";
+    const NORMAL_OID: &str = "aaaaaaaa-0000-0000-0000-000000000009";
+
+    let ingest = ingestion::start().await;
+    let mock_acs = acs::start().await;
+    let identity = support::start_identity().await;
+    let w = support::world_configured(
+        vec![
+            (
+                "KEYRING_MANAGED_IDENTITY_CLIENT_ID",
+                support::IDENTITY_CLIENT_ID.to_owned(),
+            ),
+            ("IDENTITY_ENDPOINT", identity.endpoint()),
+            ("IDENTITY_HEADER", support::IDENTITY_HEADER.to_owned()),
+            (
+                "KEYRING_AUDIT_INGESTION_ENDPOINT",
+                "https://keyring-audit.australiaeast-1.ingest.monitor.azure.com".to_owned(),
+            ),
+            ("KEYRING_AUDIT_DCR_ID", ingestion::DCR_ID.to_owned()),
+            ("KEYRING_TEST_AUDIT_INGESTION_URL", ingest.url()),
+            (
+                "KEYRING_NOTIFY_ACS_ENDPOINT",
+                "https://keyring-mail.australia.communication.azure.com".to_owned(),
+            ),
+            (
+                "KEYRING_NOTIFY_SENDER",
+                "DoNotReply@mail.example.com".to_owned(),
+            ),
+            ("KEYRING_NOTIFY_TYPES", "health".to_owned()),
+            ("KEYRING_NOTIFY_ADMINS", "secops@example.com".to_owned()),
+            ("KEYRING_TEST_NOTIFY_ACS_URL", mock_acs.url()),
+            ("KEYRING_EMERGENCY_ACCOUNT_OID", EMERGENCY_OID.to_owned()),
+        ],
+        |c| {
+            c.audit_sink.as_mut().unwrap().tuning.flush_every =
+                std::time::Duration::from_millis(50);
+            c.notify.as_mut().unwrap().tuning.poll_wait_default =
+                std::time::Duration::from_millis(20);
+        },
+    )
+    .await;
+
+    let complete_sign_in = |oid: &'static str, upn: &'static str| {
+        let app = w.app.clone();
+        let idp = w.idp.state.clone();
+        async move {
+            *idp.user.lock().unwrap() = Some((oid, upn));
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::get("/auth/start?return_to=%2F")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::SEE_OTHER);
+            let url = url::Url::parse(location(&res)).unwrap();
+            let login = cookie_pair(
+                &set_cookies(&res)
+                    .into_iter()
+                    .find(|c| c.starts_with("keyring_login="))
+                    .unwrap(),
+            );
+            *idp.challenge.lock().unwrap() = query(&url, "code_challenge");
+            *idp.nonce.lock().unwrap() = query(&url, "nonce");
+            let state = query(&url, "state").unwrap();
+            let cb = app
+                .clone()
+                .oneshot(
+                    Request::get(format!("/auth/callback?code=abc&state={state}"))
+                        .header(COOKIE, login)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(cb.status(), StatusCode::SEE_OTHER);
+            cookie_pair(
+                &set_cookies(&cb)
+                    .into_iter()
+                    .find(|c| c.starts_with("keyring_session="))
+                    .unwrap(),
+            )
+        }
+    };
+
+    // Normal sign-in: monitoring is on, no banner, no emergency audit event, no email.
+    let normal_cookie = complete_sign_in(NORMAL_OID, "regular@example.com").await;
+    let status_before = body(
+        w.app
+            .clone()
+            .oneshot(
+                Request::get("/status")
+                    .header(COOKIE, &normal_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(
+        status_before.contains("Emergency account monitoring is on"),
+        "{status_before}"
+    );
+    assert!(
+        !status_before.contains("The configured emergency account signed in"),
+        "{status_before}"
+    );
+    assert!(mock_acs.state.attempts().is_empty());
+
+    // Emergency account sign-in: audit event, visible banner on / and /status, and health email.
+    let _em_cookie = complete_sign_in(EMERGENCY_OID, "breakglass@example.com").await;
+
+    let home = body(
+        w.app
+            .clone()
+            .oneshot(
+                Request::get("/")
+                    .header(COOKIE, &normal_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(
+        home.contains("<strong>Needs action.</strong> The configured emergency account signed in"),
+        "{home}"
+    );
+
+    let status_after = body(
+        w.app
+            .clone()
+            .oneshot(
+                Request::get("/status")
+                    .header(COOKIE, &normal_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(
+        status_after.contains(
+            "The configured emergency account signed in 1 time since this process started"
+        ),
+        "{status_after}"
+    );
+
+    // Wait for health email and flush audit sink.
+    let start = std::time::Instant::now();
+    while mock_acs.state.attempts().is_empty() {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "timed out waiting for emergency sign-in health email"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    w.state.notifier.as_ref().unwrap().shutdown().await;
+    w.state.audit_sink.as_ref().unwrap().shutdown().await;
+
+    let bodies = mock_acs.state.all_bodies();
+    assert!(
+        bodies.contains("Emergency account signed in to Keyring"),
+        "{bodies}"
+    );
+    assert!(bodies.contains("secops@example.com"), "{bodies}");
+    assert!(mock_acs.state.violations().is_empty());
+
+    let rows = ingest.state.rows();
+    let emergency_rows: Vec<_> = rows
+        .iter()
+        .filter(|r| r["Action"] == "session.emergency_sign_in")
+        .collect();
+    assert_eq!(emergency_rows.len(), 1, "{rows:#?}");
+    assert_eq!(emergency_rows[0]["ActorObjectId"], EMERGENCY_OID);
+    assert_eq!(emergency_rows[0]["Outcome"], "success");
+    assert_eq!(emergency_rows[0]["AuditTarget"], "/auth/callback");
+    assert!(ingest.state.violations().is_empty());
+}

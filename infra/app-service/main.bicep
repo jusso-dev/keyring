@@ -110,6 +110,9 @@ param logFormat string = ''
 ])
 param protectiveMarking string = ''
 
+@description('Optional Entra ID object ID (GUID) of a break-glass emergency account. When set, sign-in by that account writes a session.emergency_sign_in audit event, shows a warning banner to signed-in users and emails KEYRING_NOTIFY_ADMINS when health notices are enabled. Empty leaves monitoring off.')
+param emergencyAccountOid string = ''
+
 @description('Minutes of inactivity before sign-out. Omit to keep 60 minutes on upgrade. Must not exceed sessionMaxMinutes.')
 @minValue(1)
 @maxValue(10080)
@@ -460,6 +463,7 @@ resource site 'Microsoft.Web/sites@2024-04-01' = {
         empty(logFormat) ? [] : [{ name: 'KEYRING_LOG_FORMAT', value: logFormat }],
         [{ name: 'KEYRING_TRUSTED_PROXY_HOPS', value: string(trustedProxyHops) }],
         empty(protectiveMarking) ? [] : [{ name: 'KEYRING_PROTECTIVE_MARKING', value: protectiveMarking }],
+        empty(emergencyAccountOid) ? [] : [{ name: 'KEYRING_EMERGENCY_ACCOUNT_OID', value: emergencyAccountOid }],
         sessionIdleMinutes == null ? [] : [{ name: 'KEYRING_SESSION_IDLE_MINUTES', value: string(sessionIdleMinutes) }],
         sessionMaxMinutes == null ? [] : [{ name: 'KEYRING_SESSION_MAX_MINUTES', value: string(sessionMaxMinutes) }],
         empty(stepUpAuthContext) ? [] : [{ name: 'KEYRING_STEP_UP_AUTH_CONTEXT', value: stepUpAuthContext }],

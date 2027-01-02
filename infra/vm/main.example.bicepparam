@@ -17,6 +17,7 @@ param vmSize = 'Standard_D2as_v5'
 param useFederatedCredential = true
 // New installs. Omit both on upgrade to keep 60 idle minutes and a 720-minute maximum.
 param protectiveMarking = ''
+param emergencyAccountOid = '' // optional Entra object ID (GUID) of a break-glass account to alert on sign-in
 param sessionIdleMinutes = 15
 param sessionMaxMinutes = 720
 param trustedProxyHops = 1

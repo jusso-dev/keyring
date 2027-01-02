@@ -122,6 +122,9 @@ param logFormat string = 'json'
 ])
 param protectiveMarking string = ''
 
+@description('Optional Entra ID object ID (GUID) of a break-glass emergency account. When set, sign-in by that account writes a session.emergency_sign_in audit event, shows a warning banner to signed-in users and emails KEYRING_NOTIFY_ADMINS when health notices are enabled. Empty leaves monitoring off.')
+param emergencyAccountOid string = ''
+
 @description('Minutes of inactivity before sign-out. Omit to keep 60 minutes on upgrade. Must not exceed sessionMaxMinutes.')
 @minValue(1)
 @maxValue(10080)
@@ -344,6 +347,7 @@ var envLines = concat(
   staleAfterDays == 0 ? [] : ['KEYRING_STALE_AFTER_DAYS=${string(staleAfterDays)}'],
   expiryWarnDays == 0 ? [] : ['KEYRING_EXPIRY_WARN_DAYS=${string(expiryWarnDays)}'],
   empty(protectiveMarking) ? [] : ['KEYRING_PROTECTIVE_MARKING=${protectiveMarking}'],
+  empty(emergencyAccountOid) ? [] : ['KEYRING_EMERGENCY_ACCOUNT_OID=${emergencyAccountOid}'],
   sessionIdleMinutes == null ? [] : ['KEYRING_SESSION_IDLE_MINUTES=${string(sessionIdleMinutes)}'],
   sessionMaxMinutes == null ? [] : ['KEYRING_SESSION_MAX_MINUTES=${string(sessionMaxMinutes)}'],
   empty(stepUpAuthContext) ? [] : ['KEYRING_STEP_UP_AUTH_CONTEXT=${stepUpAuthContext}'],

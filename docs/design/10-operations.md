@@ -7,7 +7,7 @@ None needs sign-in, and none shows an address, token or row.
 | Endpoint | Answers | Use |
 |---|---|---|
 | `/healthz` | `ok` while the process serves requests | Liveness and readiness probes (the templates set it) |
-| `/healthz/audit` | `status=ok`, `degraded` or `off`, with counts (`queued`, `sent`, `dropped_queue_full`, `dropped_rejected`, `dropped_at_shutdown`, `failed_attempts`); 503 while degraded | A probe from inside your network, or an alert on Keyring's log. The templates never let Azure Monitor's availability tests in. Degraded means a minute of failure with no success, or a full queue |
+| `/healthz/audit` | `status=ok`, `degraded` or `off`, with counts (`queued`, `in_flight`, `last_confirmed`, `sent`, `dropped_queue_full`, `dropped_rejected`, `dropped_at_shutdown`, `failed_attempts`); 503 while degraded | A probe from inside your network, or an alert on Keyring's log. The templates never let Azure Monitor's availability tests in. Degraded means a minute of failure with no success, or a full queue |
 | `/healthz/notify` | `status=ok`, `degraded` or `off`, with counts (`queued`, `delivered`, `failed`, `unknown`, `dropped_queue_full`, `dropped_at_shutdown`, `rate_limited`, `not_allowed`, `invalid`, `failed_attempts`); 503 while degraded | A probe from inside your network, as above. A failing sender is never emailed about |
 
 ## Logs
@@ -154,6 +154,7 @@ With `health` in `KEYRING_NOTIFY_TYPES`, Keyring emails `KEYRING_NOTIFY_ADMINS` 
 | Many refused requests | More than `KEYRING_NOTIFY_BURST_THRESHOLD` (default 20) refused or denied requests from one person, or one address with nobody signed in, in 15 minutes. A bulk change counts once | Open the linked report and check whether it was them, a script, someone probing, a stolen session or a scanner |
 | Client secret expires soon | 30, 14, 7 and 1 days before `KEYRING_CLIENT_SECRET_EXPIRES`, and on the day | Rotate the secret, or move to the managed identity |
 | Client secret has expired | The date has passed | As above; nobody can sign in until it is replaced |
+| Emergency account signed in to Keyring | The Entra account in `KEYRING_EMERGENCY_ACCOUNT_OID` signed in | Confirm authorisation for an active incident, review Keyring, Entra and Key Vault audit logs, rotate its credentials after use and restart Keyring when the incident closes |
 
 When email itself can't be sent, Keyring logs one `warn` line and `/healthz/notify` answers 503. Point a probe at both health endpoints to hear about either without email.
 

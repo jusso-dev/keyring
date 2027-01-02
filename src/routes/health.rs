@@ -33,12 +33,18 @@ pub(super) async fn audit(State(state): State<AppState>) -> impl IntoResponse {
         None => health_response(None, "status=off\n".to_owned()),
         Some(sink) => {
             let h = sink.health();
+            let last = h
+                .last_confirmed
+                .map(crate::audit::rfc3339_millis)
+                .unwrap_or_else(|| "unknown".into());
             health_response(
                 Some(h.degraded),
                 format!(
-                    "status={}\nqueued={}\nsent={}\ndropped_queue_full={}\ndropped_rejected={}\ndropped_at_shutdown={}\nfailed_attempts={}\n",
+                    "status={}\nqueued={}\nin_flight={}\nlast_confirmed={}\nsent={}\ndropped_queue_full={}\ndropped_rejected={}\ndropped_at_shutdown={}\nfailed_attempts={}\n",
                     if h.degraded { "degraded" } else { "ok" },
                     h.queued,
+                    h.in_flight,
+                    last,
                     h.sent,
                     h.dropped_queue_full,
                     h.dropped_rejected,

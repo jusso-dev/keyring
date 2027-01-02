@@ -324,6 +324,28 @@ pub(super) async fn callback(
             s.set_challenge_asked(p.asked);
             crate::audit::note_session(&s);
             crate::audit::set_action(crate::audit::Action::SessionSignIn);
+            if state
+                .config
+                .emergency_account_oid
+                .as_deref()
+                .zip(s.user.subject.oid.as_deref())
+                .is_some_and(|(configured, actual)| configured.eq_ignore_ascii_case(actual))
+            {
+                let now = std::time::SystemTime::now();
+                state.note_emergency_sign_in(now);
+                let mut ev = crate::audit::from_this_browser(
+                    crate::audit::AuditEvent::new(
+                        crate::audit::Action::SessionEmergencySignIn,
+                        crate::audit::Outcome::Success,
+                    )
+                    .by(&s),
+                );
+                ev.target = Some("/auth/callback".into());
+                crate::audit::record(ev, state.audit_sink.as_deref());
+                if let Some(h) = &state.health {
+                    h.emergency_sign_in(now);
+                }
+            }
             let mut res = Redirect::to(&p.return_to).into_response();
             state
                 .cookies
@@ -457,6 +479,8 @@ struct StatusPage {
     omitted: u64,
     idle: u64,
     maximum: u64,
+    emergency_configured: bool,
+    emergency: Option<(String, u64)>,
 }
 
 struct Delivery {
@@ -465,6 +489,17 @@ struct Delivery {
     lost: u64,
     degraded: bool,
     reduced: bool,
+}
+
+#[derive(Template)]
+#[template(path = "auth/about.html")]
+struct AboutPage {
+    shell: Shell,
+    package_version: &'static str,
+    build_version: String,
+    vcs_ref: String,
+    instance: &'static str,
+    marking: String,
 }
 
 pub(super) async fn status(State(state): State<AppState>, shell: Shell) -> Response {
@@ -481,12 +516,33 @@ pub(super) async fn status(State(state): State<AppState>, shell: Shell) -> Respo
             reduced: state.config.audit_sink.as_ref().is_some_and(|s| s.minimise),
         }
     });
+    let emergency = state
+        .emergency_usage()
+        .map(|(at, count)| (crate::audit::rfc3339_millis(at), count));
     render(&StatusPage {
         shell,
         delivery,
         omitted: crate::lock(&state.anonymous_audit).total_omitted,
         idle: state.config.session_idle.as_secs() / 60,
         maximum: state.config.session_max.as_secs() / 60,
+        emergency_configured: state.config.emergency_account_oid.is_some(),
+        emergency,
+    })
+    .into_response()
+}
+
+pub(super) async fn about(shell: Shell) -> Response {
+    let version = std::env::var("KEYRING_VERSION").ok();
+    let vcs_ref = std::env::var("KEYRING_VCS_REF").ok();
+    render(&AboutPage {
+        shell,
+        package_version: crate::audit::KEYRING_VERSION,
+        build_version: crate::telemetry::build_label(version.as_deref())
+            .unwrap_or_else(|| "Not set".into()),
+        vcs_ref: crate::telemetry::build_label(vcs_ref.as_deref())
+            .unwrap_or_else(|| "Not set".into()),
+        instance: crate::audit::instance(),
+        marking: crate::marking::label().unwrap_or("Off").to_owned(),
     })
     .into_response()
 }

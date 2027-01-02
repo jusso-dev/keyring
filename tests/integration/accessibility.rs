@@ -434,6 +434,8 @@ async fn pages_have_labels_headings_and_landmarks() {
         "/search?q=nothing-here".into(),
         format!("/search?q={}", "a".repeat(101)),
         "/generator".into(),
+        "/status".into(),
+        "/about".into(),
         "/v/kv-test/audit".into(),
         "/v/kv-test/access".into(),
         "/v/kv-test/access/review".into(),

@@ -35,5 +35,13 @@
 <dl><dt>Anonymous events omitted since start</dt><dd>{{ omitted }}</dd></dl>
 <p>Keyring records up to 60 anonymous failures and sign-in redirects per minute. Excess events are omitted before sending and counted separately from delivery losses.</p>
 {% endif %}
-<p><strong>Lock</strong> ends your Keyring session and discards pending work. Sign in again to continue. <strong>Sign out</strong> also asks Microsoft to sign you out.</p>
+<h2>Emergency access</h2>
+{% if let Some((when, count)) = emergency %}
+<p class="notice notice-warn"><strong>Needs action.</strong> The configured emergency account signed in {{ count }} time{% if *count != 1 %}s{% endif %} since this process started (last at {{ when }}). Confirm authorisation, review audit logs, rotate its credentials after use and restart Keyring once the incident closes.</p>
+{% elif emergency_configured %}
+<p>Emergency account monitoring is on for this installation. No emergency sign-in has been recorded since this process started. Earlier runs are unknown after a restart.</p>
+{% else %}
+<p>Emergency account monitoring is off (<code>KEYRING_EMERGENCY_ACCOUNT_OID</code> is unset). Custody, credential rotation and testing of break-glass accounts are managed by your organisation in Entra ID.</p>
+{% endif %}
+<p><strong>Lock</strong> ends your Keyring session and discards pending work. Sign in again to continue. <strong>Sign out</strong> also asks Microsoft to sign you out. See <a href="/about">About Keyring</a> for build, licence and support details.</p>
 {% endblock %}

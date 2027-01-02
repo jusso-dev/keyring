@@ -34,6 +34,7 @@ locals {
       var.stale_after_days > 0 ? "KEYRING_STALE_AFTER_DAYS=${tostring(var.stale_after_days)}" : "",
       var.expiry_warn_days > 0 ? "KEYRING_EXPIRY_WARN_DAYS=${tostring(var.expiry_warn_days)}" : "",
       var.protective_marking != "" ? "KEYRING_PROTECTIVE_MARKING=${var.protective_marking}" : "",
+      var.emergency_account_oid != "" ? "KEYRING_EMERGENCY_ACCOUNT_OID=${var.emergency_account_oid}" : "",
       var.session_idle_minutes != null ? "KEYRING_SESSION_IDLE_MINUTES=${var.session_idle_minutes}" : "",
       var.session_max_minutes != null ? "KEYRING_SESSION_MAX_MINUTES=${var.session_max_minutes}" : "",
       var.step_up_auth_context != "" ? "KEYRING_STEP_UP_AUTH_CONTEXT=${var.step_up_auth_context}" : "",

@@ -22,6 +22,7 @@ param expiryWarnDays = 0 // days before expiry when items count as expiring soon
 param logFormat = '' // text (default) or json; see docs/deploy.md, "Logs"
 // New installs. Omit both on upgrade to keep 60 idle minutes and a 720-minute maximum.
 param protectiveMarking = ''
+param emergencyAccountOid = '' // optional Entra object ID (GUID) of a break-glass account to alert on sign-in
 param sessionIdleMinutes = 15
 param sessionMaxMinutes = 720
 param trustedProxyHops = 1 // proxies in front that add to X-Forwarded-For: 1 behind this template's front end

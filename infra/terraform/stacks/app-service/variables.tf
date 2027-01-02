@@ -190,6 +190,18 @@ variable "protective_marking" {
   }
 }
 
+variable "emergency_account_oid" {
+  type        = string
+  default     = ""
+  nullable    = false
+  description = "Optional Entra ID object ID (GUID) of a break-glass emergency account to audit and alert on sign-in."
+
+  validation {
+    condition     = var.emergency_account_oid == "" || can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.emergency_account_oid))
+    error_message = "emergency_account_oid must be a GUID or empty."
+  }
+}
+
 variable "session_idle_minutes" {
   type        = number
   default     = null

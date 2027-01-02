@@ -184,36 +184,45 @@ def vm_confidential(resources: Resources) -> None:
 
 
 MARKED: Params = {"protectiveMarking": "OFFICIAL: Sensitive"}
+EMERGENCY: Params = {"emergencyAccountOid": "eeeeeeee-0000-0000-0000-000000000001"}
 
 
-def marking(resources: Resources) -> None:
-    key = "KEYRING_PROTECTIVE_MARKING"
-    label = MARKED["protectiveMarking"]
+def env_matches(resources: Resources, key: str, value: str) -> None:
     if "microsoft.compute/virtualmachines" in kinds(resources):
         # Snapshot can leave base64() unevaluated around module references.
         data = one(resources, "Microsoft.Compute/virtualMachines")["osProfile"]["customData"]
         if data.startswith("["):
-            assert re.search(rf"(?:^|['\n][ \t]*){re.escape(f'{key}={label}')}(?:['\r\n]|$)", data)
+            assert re.search(rf"(?:^|['\n][ \t]*){re.escape(f'{key}={value}')}(?:['\r\n]|$)", data)
         else:
             decoded = base64.b64decode(data, validate=True).decode()
-            assert any(line.strip() == f"{key}={label}" for line in decoded.splitlines())
+            assert any(line.strip() == f"{key}={value}" for line in decoded.splitlines())
         return
     if "microsoft.web/sites" in kinds(resources):
         env = site(resources)["siteConfig"]["appSettings"]
     else:
         env = one(resources, "Microsoft.App/containerApps")["template"]["containers"][0]["env"]
-    assert [e["value"] for e in env if e["name"] == key] == [label]
+    assert [e["value"] for e in env if e["name"] == key] == [value]
+
+
+def marking(resources: Resources) -> None:
+    env_matches(resources, "KEYRING_PROTECTIVE_MARKING", MARKED["protectiveMarking"])
+
+
+def emergency_oid(resources: Resources) -> None:
+    env_matches(resources, "KEYRING_EMERGENCY_ACCOUNT_OID", EMERGENCY["emergencyAccountOid"])
 
 
 TWO_RANGES: Params = {"allowedIpRanges": ["203.0.113.0/24", "10.1.0.0/16"]}
 TAKEN: dict[str, list[tuple[Params, Callable[[Resources], None]]]] = {
     "app-service": [
         (MARKED, marking),
+        (EMERGENCY, emergency_oid),
         (TWO_RANGES, app_service_ranges),
         ({"allowedIpRanges": [], "inboundPrivateEndpointSubnetId": ENDPOINTS}, app_service_private),
     ],
     "container-apps": [
         (MARKED, marking),
+        (EMERGENCY, emergency_oid),
         (TWO_RANGES, container_apps_ranges),
         (
             {"allowedIpRanges": [], "ingress": "internal", "infrastructureSubnetId": SUBNET},
@@ -223,6 +232,7 @@ TAKEN: dict[str, list[tuple[Params, Callable[[Resources], None]]]] = {
     ],
     "vm": [
         (MARKED, marking),
+        (EMERGENCY, emergency_oid),
         ({}, vm_proxy_only),
         ({"securityType": "ConfidentialVM"}, vm_confidential),
     ],

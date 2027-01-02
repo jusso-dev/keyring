@@ -57,6 +57,7 @@ Keyring still calls each vault as the signed-in person. The network only decides
    | `graph.microsoft.com` | Sharing, if it's on: finding people and groups to share with |
    | `<name>.<geography>.communication.azure.com` | Email, if it's on |
    | `<account>.blob.core.windows.net` | Shared write claims when `writeLockAccount` is set. A single process can coordinate in memory with the setting unset. Multiple replicas require shared storage. If configured storage is unreachable, writes that require a claim stop. See [Concurrent writes](deploy.md#concurrent-writes) |
+   | `169.254.169.254` (port 80, link-local) or platform `IDENTITY_ENDPOINT` (loopback/link-local) | Managed identity token service when `KEYRING_MANAGED_IDENTITY_CLIENT_ID` is set (IMDS on Azure VMs/VMSS, or the host-injected `IDENTITY_ENDPOINT` on App Service and Container Apps). Local host traffic only; must not be routed through an outbound HTTP proxy (`NO_PROXY`) |
    | Your container registry, for example `<name>.azurecr.io` and `<name>.<region>.data.azurecr.io` | So the platform can pull the image on start and restart. Without it a restart fails |
 
    If you use an outbound proxy rather than routing, see the README, "Behind a proxy".

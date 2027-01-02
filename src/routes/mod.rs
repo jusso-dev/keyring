@@ -442,6 +442,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/search", get(search::page))
         .route("/generator", get(generator::page).post(generator::generate))
         .route("/status", get(auth::status))
+        .route("/about", get(auth::about))
         .route("/auth/keepalive", get(auth::keepalive))
         // Adds "Activate" to a Key Vault RBAC 403 page when the person has
         // an eligible PIM role for it. Inside the session check.

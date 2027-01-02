@@ -28,6 +28,7 @@ Keyring keeps no install history. Upgrades with both session settings absent ret
 | `KEYRING_STALE_AFTER_DAYS` | `365` | Days before "Not changed in over ..." shows, 1 to 3650 |
 | `KEYRING_EXPIRY_WARN_DAYS` | `30` | Days before expiry when an item is a warning on vault health, Home and the executive report, 1 to 365 |
 | `KEYRING_PROTECTIVE_MARKING` | Empty (off) | Agency-approved label for pages, print, reports, CSV, JSON and email. Choose `UNOFFICIAL`, `OFFICIAL`, `OFFICIAL: Sensitive` or `PROTECTED` only where authorised. Check [handling and export changes](../assurance/markings.md) first. |
+| `KEYRING_EMERGENCY_ACCOUNT_OID` | Unset (off) | Optional Entra ID object ID (GUID) of an agency break-glass account. When set, sign-in by that account records `session.emergency_sign_in`, shows a visible notice to signed-in users and on `/status` for the process lifetime, and emails `KEYRING_NOTIFY_ADMINS` when `health` notices are enabled |
 | `KEYRING_SESSION_IDLE_MINUTES` | `60` or the maximum, whichever is shorter | Whole minutes without user activity, 1 to 10080. New install examples set `15`. Must not exceed `KEYRING_SESSION_MAX_MINUTES` |
 | `KEYRING_SESSION_MAX_MINUTES` | `720` | Whole minutes since sign-in, 1 to 10080. New install examples set `720`. Activity cannot extend this limit |
 | `KEYRING_STEP_UP_AUTH_CONTEXT` | Off | Conditional Access authentication context, `c1` to `c99`, before sensitive actions |
@@ -79,7 +80,7 @@ From `Action::ALL` and `Refusal::ALL` in `src/audit/mod.rs`. `tests/integration/
 | Keys | `key.create`, `key.rotate`, `key.rotation_policy.set`, `key.enabled.set`, `key.update`, `key.delete`, `key.recover`, `key.purge`, `key.bulk_update` |
 | PIM and access | `role.activate`, `role.deactivate`, `access.request` (a person asked the vault's owners for a role; one per request whatever the outcome) |
 | Sharing | `share.grant` (a refusal is `share.grant` with outcome `refused`), `share.revoke` |
-| Sessions | `session.sign_in`, `session.sign_in_failed`, `session.sign_in_required`, `session.sign_out`, `session.expired` |
+| Sessions | `session.sign_in`, `session.emergency_sign_in`, `session.sign_in_failed`, `session.sign_in_required`, `session.sign_out`, `session.expired` |
 | Requests | `request.refused` (no more specific action, `denied` by Azure or `refused` by Keyring), `export.csv` (server CSV download) |
 | Settings | `settings.vault.set` (vault selection), `settings.applied` (startup policy snapshot) |
 | Email | `notify.sent`, `notify.failed`, `notify.webhook` |
@@ -193,7 +194,8 @@ From the templates. `<name>` is the `name` parameter; examples use `keyring`.
 |---|---|---|
 | Sign in, signed out | `/auth/sign-in`, `/auth/signed-out` | No session needed |
 | Lock | `POST /auth/lock` | Ends the local session and requests a fresh sign-in on return. **Sign out** also requests Entra sign-out |
-| Status | `/status` | Signed-in comparison of effective idle and maximum session limits with 15 and 720 minutes |
+| Status | `/status` | Signed-in comparison of effective idle and maximum session limits with 15 and 720 minutes, audit delivery status and emergency account status |
+| About | `/about` | Signed-in build metadata (package version, image version, source commit, process instance, protective marking), MIT licence, third-party notices and support/security reporting links |
 | Home | `/` | When things expire, Defender alerts, the security controls, the vaults to check first, and pinned and recently opened items |
 | Vaults | `/vaults` | Every vault the person can see, with its environment |
 | Environments | `/environments`, `/environments.csv` | Cross-environment secret parity matrix, drift notes, missing-secret actions and CSV export (never reads values) |

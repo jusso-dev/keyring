@@ -117,6 +117,9 @@ pub struct Shell {
     pub sharing: bool,
     /// Step-up is on, so some steps ask for a new sign-in.
     pub step_up: bool,
+    /// Visible notice for administrators when `KEYRING_EMERGENCY_ACCOUNT_OID`
+    /// has signed in since this process started.
+    pub emergency_notice: Option<String>,
     /// What this page is made for, to tell when it needs a new sign-in.
     request: Option<ForRequest>,
 }
@@ -318,6 +321,15 @@ impl<S: Send + Sync> FromRequestParts<S> for Shell {
             }
             shell.sharing = config.sharing;
             shell.step_up = config.step_up.is_on();
+            if shell.user.is_some()
+                && let Some((at, count)) = state.emergency_usage()
+            {
+                let when = crate::audit::rfc3339_millis(at);
+                shell.emergency_notice = Some(format!(
+                    "The configured emergency account signed in to this Keyring instance (last at {when}, {count} time{} since start). Confirm authorisation, review logs and rotate its credentials after use.",
+                    if count == 1 { "" } else { "s" }
+                ));
+            }
         }
         Ok(shell)
     }

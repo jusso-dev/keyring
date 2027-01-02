@@ -107,6 +107,9 @@ pub struct AppState {
     audit_observer: Option<Arc<dyn audit::Observe>>,
     /// Per-session rate limit for the share people picker.
     pub(crate) picker_limits: Arc<Mutex<notify::rate::BoundedWindowMap<String, u32>>>,
+    /// Last recorded sign-in of `KEYRING_EMERGENCY_ACCOUNT_OID` since start
+    /// (UTC timestamp and count), held in memory only.
+    emergency_used: Arc<Mutex<Option<(std::time::SystemTime, u64)>>>,
 }
 
 impl AppState {
@@ -269,6 +272,7 @@ impl AppState {
             picker_limits: Arc::new(Mutex::new(notify::rate::BoundedWindowMap::new(
                 routes::share::PICKER_MAX_SESSIONS,
             ))),
+            emergency_used: Arc::new(Mutex::new(None)),
             config: Arc::new(config),
         })
     }
@@ -283,6 +287,19 @@ impl AppState {
     /// The on-behalf-of token broker.
     pub fn azure_broker(&self) -> &TokenBroker {
         self.azure.broker()
+    }
+
+    /// Record a sign-in by `KEYRING_EMERGENCY_ACCOUNT_OID` for this process.
+    pub fn note_emergency_sign_in(&self, at: std::time::SystemTime) {
+        let mut slot = lock(&self.emergency_used);
+        let count = slot.map_or(1, |(_, n)| n.saturating_add(1));
+        *slot = Some((at, count));
+    }
+
+    /// Last sign-in time and count for `KEYRING_EMERGENCY_ACCOUNT_OID` since
+    /// this process started, if any.
+    pub fn emergency_usage(&self) -> Option<(std::time::SystemTime, u64)> {
+        *lock(&self.emergency_used)
     }
 }
 

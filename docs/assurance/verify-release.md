@@ -6,7 +6,7 @@ Start in an empty folder on a staging machine. Keep the delivery outside the cli
 
 Obtain the successful [release workflow](../../.github/workflows/release.yml) run number, full commit, version and intended delivery type from the change approver. Use a trusted connected machine to refresh the [GitHub trust roots](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline) before each intake. Keep them on the approved tools channel. An old snapshot cannot tell you about later revocations.
 
-These values reproduce the [1 January 2027 UTC rehearsal](https://github.com/jusso-dev/keyring/actions/runs/53172456108) while its artifact is retained. For a release replace all three with the approved values.
+These values reproduce the [1 January 2027 UTC rehearsal](https://github.com/jusso-dev/keyring/actions/runs/53172456108) while its artefact is retained. For a release replace all three with the approved values.
 
 ```sh
 RUN=53172456108
@@ -25,7 +25,7 @@ test -s "$TRUST/trusted.jsonl"
 gh run download "$RUN" --repo jusso-dev/keyring --name keyring-evidence --dir delivery
 ```
 
-Each command must exit zero. Expect a nonempty root and six files in `delivery`, seven for a published image. If the artifact expired, obtain the complete retained copy from the release custodian. Transfer the tools and trust roots independently of `delivery`. Carry the approved values across too.
+Each command must exit zero. Expect a nonempty root and six files in `delivery`, seven for a published image. If the artefact expired, obtain the complete retained copy from the release custodian. Transfer the tools and trust roots independently of `delivery`. Carry the approved values across too.
 
 ## Check offline
 
@@ -70,4 +70,4 @@ Require both `PASS files and provenance` and `PASS registry subject`. Compare th
 
 - `files.sigstore.json` authenticates `SHA256SUMS` and each listed file by name and digest against GitHub's hosted `jusso-dev/keyring/.github/workflows/release.yml`, approved commit and ref. The summary gives separate SHA-256 values for the list and proof envelope.
 - `build.json` has no standalone signature. The file proof binds its UTC time, tools, pinned base images, source and output hashes to the archive and both CycloneDX inventories. `keyring-sbom.cdx.json` covers the container. `keyring-crates.cdx.json` covers Rust runtime dependencies for the musl target. Review both against agency policy.
-- Only `registry.sigstore.json` covers the registry subject. The verifier hashes the exact OCI index bytes from the archive without contacting a registry. A file digest alone cannot authenticate that subject. Neither proof signs the executable separately or covers local rebuilds, deployment templates or other CI artifacts.
+- Only `registry.sigstore.json` covers the registry subject. The verifier hashes the exact OCI index bytes from the archive without contacting a registry. A file digest alone cannot authenticate that subject. Neither proof signs the executable separately or covers local rebuilds, deployment templates or other CI artefacts.

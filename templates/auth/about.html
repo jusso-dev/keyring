@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}About - Keyring{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>About Keyring</h1>
+  <p class="page-desc">Build details, licence, third-party notices and support routes for this installation.</p>
+</div>
+<h2>Build</h2>
+<dl class="props">
+  <dt>Package version</dt><dd class="mono">{{ package_version }}</dd>
+  <dt>Image version</dt><dd class="mono">{{ build_version }}</dd>
+  <dt>Source commit</dt><dd class="mono">{{ vcs_ref }}</dd>
+  <dt>Process instance</dt><dd class="mono">{{ instance }}</dd>
+  <dt>Protective marking</dt><dd>{{ marking }}</dd>
+</dl>
+<p>When image version or source commit reads <strong>Not set</strong>, the runtime environment did not provide build labels. Verify deployed container digests and software inventories against your approved release record.</p>
+<h2>Licence and third-party notices</h2>
+<p>Keyring is open-source software released under the <strong>MIT Licence</strong>. The full licence text ships in <code>LICENSE</code> in the source repository.</p>
+<p>This binary bundles and links open-source third-party components, each under its own licence:</p>
+<ul>
+  <li>Rust runtime dependencies pinned in <code>Cargo.lock</code>, including <code>axum</code>, <code>askama</code>, <code>reqwest</code>, <code>ring</code>, <code>rustls</code>, <code>tokio</code>, <code>x509-cert</code> and <code>zeroize</code> (full machine-readable CycloneDX software inventories ship with each release).</li>
+  <li>Geist and Inter web fonts served locally from the binary.</li>
+  <li><code>behaviors.js</code> (menu and dialog helper) and the optional built-in common-password list.</li>
+</ul>
+<h2>Support and security reporting</h2>
+<p>Fixes go into the newest release. For operational help, contact your organisation's Keyring deployment administrator first.</p>
+<ul>
+  <li><a href="https://github.com/jusso-dev/keyring" rel="noopener noreferrer">Source repository and documentation</a></li>
+  <li><a href="https://github.com/jusso-dev/keyring/issues" rel="noopener noreferrer">Issue tracker</a> (do not post secret values, tenant IDs or private security reports)</li>
+  <li><a href="https://github.com/jusso-dev/keyring/blob/main/SECURITY.md" rel="noopener noreferrer">Security policy and private vulnerability reporting (SECURITY.md)</a></li>
+</ul>
+{% endblock %}
