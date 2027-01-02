@@ -118,17 +118,17 @@ The highest-impact threats and residual risks for security reviewers are summari
 
 # Framework mapping
 
-For the full control-by-control mapping with verbatim ASD ISM release `2026.12.18` wording, responsibilities, evidence and known limits, see [ISM control mapping](../assurance/ism-mapping.md).
+For the full control-by-control mapping with verbatim ASD ISM release `2026.12.18` wording, `Supports` / `Partly supports` / `Not met` / `Agency's task` / `Not applicable` ratings, evidence and known limits, see [ISM control mapping](../assurance/ism-mapping.md). The summary below lists only ISM controls that Keyring supports or partly supports; agency-only controls (such as `ISM-1401`, `ISM-0445`, `ISM-0459`, `ISM-0580`, `ISM-0421`, `ISM-1557`) and controls Keyring does not meet (such as `ISM-0465`, `ISM-0471`, `ISM-1139`, `ISM-1796`, `ISM-1917`, `ISM-2049`, `ISM-2064`, `ISM-2147`) are rated explicitly in that mapping.
 
-| Control area | Australian ISM (2026.12.18) | Essential Eight | NIST SP 800-53 Rev 5 | Keyring control IDs |
-|---|---|---|---|---|
-| Strong authentication & step-up | ISM-1401, ISM-1173, ISM-1682, ISM-1872, ISM-0428 | Multi-factor authentication | IA-2(1), IA-2(6), AC-12 | C3, C4, C10 |
-| Least privilege & JIT access | ISM-0445, ISM-1507, ISM-2048, ISM-2049 | Restrict administrative privileges | AC-6(1), AC-6(2), AC-6(5) | C1, C2, C26, C27 |
-| Cryptographic storage & key protection | ISM-0459, ISM-0465, ISM-0471, ISM-2083 | N/A | SC-12, SC-13, SC-28 | C1, C9, C17, C22 |
-| Event logging, correlation & SIEM | ISM-0580, ISM-0585, ISM-0988, ISM-2051, ISM-2052 | N/A | AU-2, AU-3, AU-6, AU-9, AU-12 | C11, C12, C13 |
-| Input validation & web hardening | ISM-1238, ISM-1240, ISM-1241, ISM-1424, ISM-2063 | N/A | SI-10, SC-8, SC-23 | C5, C6, C7, C17, C18 |
-| Supply chain & container hardening | ISM-1730, ISM-2056, ISM-2154, ISM-0402 | Patch applications | SA-12, SR-3, SR-4, CM-7 | C19, C20 |
-| Credential hygiene & environment isolation | ISM-0421, ISM-1557, ISM-2141, ISM-2143 | Restrict administrative privileges | IA-5(1), CM-2, CM-3 | C16, C23, C28 |
+| Control area | Australian ISM (2026.12.18, supported or partly supported) | Responsibility | Essential Eight | NIST SP 800-53 Rev 5 | Keyring control IDs |
+|---|---|---|---|---|---|
+| Strong authentication & step-up | ISM-0974, ISM-1173, ISM-1682, ISM-1872, ISM-0428 | Shared (Keyring OIDC, session lock & optional step-up; agency Entra ID MFA & policies) | Multi-factor authentication | IA-2(1), IA-2(6), AC-12 | C3, C4, C10 |
+| Least privilege & JIT access | ISM-1507, ISM-2048 | Shared (Keyring OBO & share bounds; agency Entra RBAC, PIM & dedicated accounts) | Restrict administrative privileges | AC-6(1), AC-6(2), AC-6(5) | C1, C2, C26, C27 |
+| Cryptographic inventory & key lifecycle | ISM-2083, ISM-0507, ISM-1091 | Shared (Keyring inventory & Key Vault key UI; agency TLS, disk encryption & PQ/CC assessment) | N/A | SC-12, SC-13, SC-28 | C1, C9, C17, C22 |
+| Event logging, correlation & SIEM | ISM-0585, ISM-0988, ISM-1405, ISM-1815, ISM-1983, ISM-1985, ISM-1988, ISM-2051, ISM-2052 | Shared (Keyring events & optional sink; agency workspace, stdout collection & SIEM) | N/A | AU-2, AU-3, AU-6, AU-9, AU-12 | C11, C12, C13 |
+| Input validation & web hardening | ISM-1238, ISM-1240, ISM-1241, ISM-1424, ISM-2063, ISM-2065 | Shared (Keyring headers, escaping & input checks; agency HTTPS ingress & WAF) | N/A | SI-10, SC-8, SC-23 | C5, C6, C7, C17, C18 |
+| Supply chain, patching & container hardening | ISM-1143, ISM-1730, ISM-2056, ISM-2154, ISM-0402 | Shared (Keyring SBOMs, provenance, pinned deps & upgrade SOP; agency patch schedule & live DAST) | Patch applications | SR-3, SR-4, SR-11, SI-2, CM-7 | C19, C20 |
+| Credential hygiene & environment isolation | ISM-2078, ISM-2079, ISM-2141, ISM-2142, ISM-2143 | Shared (Keyring generator, optional policy & multi-env guard; agency Entra & vault controls) | Restrict administrative privileges | IA-5(1), CM-2, CM-3 | C16, C23, C28 |
 
 # SOC logging, telemetry and detection readiness
 
@@ -148,12 +148,12 @@ SOC analysts join these streams via two keys, the first once it is confirmed tha
 # Verification boundaries
 
 ::: unconfirmed
-**Confirmed on a real tenant** (the record of runs is in `docs/real-vault-checklist.md`):
+**Confirmed on a real tenant** (the record of runs is in `docs/real-vault-checklist.md` and `docs/verification-evidence.md`):
 
-- Key Vault REST calls for secrets, certificates and keys (11 to 22 November 2026), and Keyring's Defender query against real Resource Graph (23 November)
-- signing in and using Keyring in a browser (17 November)
-- a deployment to Azure with email from an Azure-managed domain, and the Event Grid webhook's validation and delivery (18 November)
-- the demand for MFA when Conditional Access wants it for Azure Resource Manager (19 November).
+- Key Vault REST calls for secrets, certificates and keys (11 to 22 November 2026), and Keyring's Defender query against real Resource Graph (23 November 2026)
+- browser sign-in and Keyring use (17 November 2026) and the demand for MFA when Conditional Access wants it for Azure Resource Manager (19 November 2026)
+- email from an Azure-managed domain (expiry, watched reads, deletes, bulk changes, access requests and shares) and Event Grid expiry webhook validation and delivery (18 November 2026)
+- Container Apps deployment with federated managed identity, `allowedIpRanges` enforcement, `KeyringAudit_CL` audit sink ingestion and per-vault Keyring activity query, and Azure VM IMDS/systemd hosting (manual install on stock Azure Linux 3.0; 29 December 2026).
 
-**Tested against mock services only:** PIM activation and approval, Conditional Access step-up, the audit sink and the Sentinel rules on a real workspace, sharing through PIM, comparing and writing across environments, a custom email domain, and the health and role use emails. The rows for them in the checklist are still open.
+**Tested against mock services only:** PIM activation and approval, Conditional Access step-up, the Sentinel rules on a real workspace, audit sink degraded failover, private vaults, Packer Compute Gallery image capture, sharing through PIM, comparing and writing across environments, a custom email domain, the health and role-use emails, and a human screen-reader pass. The rows for them in the checklist are still open.
 :::
