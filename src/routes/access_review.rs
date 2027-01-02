@@ -912,6 +912,44 @@ pub(crate) fn to_csv(r: &Report) -> String {
         w.field(last);
         w.end_row();
     }
+    if r.access.unavailable.is_none() {
+        let has_secret = r.rows.iter().any(|row| row.kind == ItemType::Secret);
+        let has_cert = r.rows.iter().any(|row| row.kind == ItemType::Certificate);
+        let has_key = r.rows.iter().any(|row| row.kind == ItemType::Key);
+        if !r.access.rbac {
+            for p in &r.access.policies {
+                let uncovered: Vec<String> = [
+                    (!has_secret).then_some(ItemType::Secret),
+                    (!has_cert).then_some(ItemType::Certificate),
+                    (!has_key).then_some(ItemType::Key),
+                ]
+                .into_iter()
+                .flatten()
+                .flat_map(|k| policy_texts(p, k))
+                .collect();
+                for text in uncovered {
+                    w.status_row(&r.vault, "VAULT ACCESS", &text, CSV_COLUMNS);
+                }
+            }
+        }
+        if r.access.assignments_unavailable.is_none() {
+            for e in &r.access.entries {
+                if e.origin == Origin::Item {
+                    continue;
+                }
+                let covered = (has_secret && e.reaches(collections(ItemType::Secret)))
+                    || (has_cert && e.reaches(collections(ItemType::Certificate)))
+                    || (has_key && e.reaches(collections(ItemType::Key)));
+                if !covered {
+                    let mut text = entry_text(e);
+                    if let Some(only) = e.only() {
+                        text.push_str(&format!(", {only} only"));
+                    }
+                    w.status_row(&r.vault, "VAULT ACCESS", &text, CSV_COLUMNS);
+                }
+            }
+        }
+    }
     for (status, n) in notes(r) {
         w.status_row(&r.vault, status, &n, CSV_COLUMNS);
     }
@@ -1131,6 +1169,7 @@ mod tests {
             assignments_unavailable: Some(access::Unavailable {
                 message: "x".into(),
                 hint: String::new(),
+                status: axum::http::StatusCode::FORBIDDEN,
             }),
             ..Access::default()
         };

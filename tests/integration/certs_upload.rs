@@ -577,7 +577,12 @@ async fn opening_the_form_or_starting_again_forgets_the_file() {
         )
         .await;
     assert_eq!(res.status(), StatusCode::GONE, "GET dropped the file");
-    assert!(body_text(res).await.contains("another tab"));
+    let gone = body_text(res).await;
+    assert!(gone.contains("another tab"), "{gone}");
+    assert!(
+        gone.contains("signing out, or restarting Keyring clears the previous file without changing Azure Key Vault"),
+        "{gone}"
+    );
 
     let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
     let id = hidden_value(&html, "upload_id").unwrap();

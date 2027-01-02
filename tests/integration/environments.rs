@@ -2654,3 +2654,20 @@ async fn correcting_an_invalid_name_keeps_the_original_vault_checks() {
         }
     }
 }
+
+#[tokio::test]
+async fn environments_set_populates_owner_options_datalist() {
+    let w = multi_world(&[]).await;
+    w.dev.put_with("api-key", "v", |s| {
+        s.tags.insert("owner".into(), "payments@example.com".into());
+    });
+    let (status, html) = w
+        .get("/environments/set?vaults=kv-payments-dev,kv-payments-prod&name=api-key")
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains("<datalist id=\"owner-options\">")
+            && html.contains("<option value=\"payments@example.com\">"),
+        "owner datalist must suggest existing owners: {html}"
+    );
+}

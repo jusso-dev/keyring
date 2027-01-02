@@ -934,3 +934,38 @@ async fn a_policy_with_any_part_set_is_shown() {
         assert_eq!(html.contains("No rotation policy"), !shown, "{policy}");
     }
 }
+
+#[tokio::test]
+async fn key_edit_details_reports_long_tag_name_alongside_other_errors() {
+    let w = support::world().await;
+    w.kv.state.add_key_with("app-key", "RSA", |_| {});
+    let edit_path = "/v/kv-test/keys/app-key/details";
+    let (status, edit_html) = w.page(edit_path).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        edit_html.contains("Up to 15 in all, with the description, owner and notify."),
+        "{edit_html}"
+    );
+    let version = support::hidden_value(&edit_html, "version").unwrap_or_default();
+    let updated = support::hidden_value(&edit_html, "updated").unwrap_or_default();
+    let long_name = "k".repeat(300);
+    let res = w
+        .post(
+            edit_path,
+            &[
+                ("version", version.as_str()),
+                ("updated", updated.as_str()),
+                ("owner", "not-an-email"),
+                ("tag-name-1", &long_name),
+                ("tag-value-1", "v"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(res).await;
+    assert!(html.contains("one plain email address"), "{html}");
+    assert!(
+        html.contains("up to 256 characters"),
+        "long key tag name error must not be discarded: {html}"
+    );
+}

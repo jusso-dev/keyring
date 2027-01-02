@@ -96,7 +96,7 @@ Record the following in the operations inventory. Use resource IDs and reference
 
    ```sh
    az monitor diagnostic-settings create --name keyvault-audit \
-     --resource $(az keyvault show -n <vault> --query id -o tsv) \
+     --resource "$(az keyvault show -n <vault> --query id -o tsv)" \
      --workspace <workspace resource id> \
      --logs '[{"categoryGroup":"audit","enabled":true}]'
    ```
@@ -602,20 +602,20 @@ Probe `/healthz/audit` and `/healthz/notify` from inside your network (both answ
 
 Keyring has no separate vault database to migrate. Rolling back the app does not undo vault changes. Finish pending imports and certificate uploads before switching. Check interrupted writes in Azure and reconcile any undelivered audit events or email.
 
-1. Drain writers before switching versions. Before going back to 1.0.0, run only one replica because that version ignores `KEYRING_WRITE_LOCK_ACCOUNT`. If zone redundancy requires more than one instance, plan a compatible single-instance deployment before switching traffic. Note that 1.0.0 also silently ignores `KEYRING_SESSION_IDLE_MINUTES` (relaxing idle timeout back to 60 minutes), `KEYRING_SESSION_MAX_MINUTES`, `KEYRING_AUDIT_MINIMISE` (emitting full unminimised audit records) and `KEYRING_PROTECTIVE_MARKING` (dropping markings from pages, CSVs, JSON and mail). Check the [upgrade notes](../../CHANGELOG.md#upgrading-from-100) for all settings the old image ignores. Keep required network restrictions and current audit retention in place throughout.
-2. Restore the previous `image` (or `galleryImageId` on an Azure VM) and compatible parameters, retaining the safeguards above.
-3. Preview the rollback with the matching template and adjusted parameters. Stop if the preview would remove network restrictions, lower retention or replace an unexpected resource.
-   - **App Service / Container Apps:** use the same what-if and create steps as above. In Terraform, review the plan for the previous configuration with these safeguards before applying it.
-   - **Azure VM:** replace the VM with the previous Compute Gallery image version (`galleryImageId`), keeping the existing config vault and managed identity intact.
+1. Drain writers before switching versions. Before going back to 1.0.0, run only one replica because that version ignores `KEYRING_WRITE_LOCK_ACCOUNT`. If zone redundancy requires more than one instance, plan a compatible single-instance deployment before switching traffic. Note that 1.0.0 also silently ignores `KEYRING_SESSION_IDLE_MINUTES` (relaxing idle timeout back to 60 minutes), `KEYRING_SESSION_MAX_MINUTES`, `KEYRING_AUDIT_MINIMISE` (emitting full unminimised audit records), `KEYRING_PROTECTIVE_MARKING` (dropping markings from pages, CSVs, JSON and mail), `KEYRING_EMERGENCY_ACCOUNT_OID` (stopping break-glass sign-in alerts and banners), and `KEYRING_EXPIRY_WARN_DAYS` (reverting to 30 days). On an Azure VM using `KEYRING_MANAGED_IDENTITY_MODE=imds`, `v1.0.0` **fails to start** (exit 1) because it requires `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`. Rolling back to `1.0.0` also loses `/status`, `/about`, `/healthz/audit` `in_flight`/`last_confirmed`, and `KEYRING_AUDIT_REQUIRED` gating on purges and reveal-limit loosening. Check the [upgrade notes](../../CHANGELOG.md#upgrading-from-100) for all settings and behaviours the old image ignores. Keep required network restrictions and current audit retention in place throughout.
+2. Restore the previous `image` (or `galleryImageId` on an Azure VM) while keeping the **current** deployment templates and security safeguards (`allowedIpRanges`, disabled `AppServiceHTTPLogs`, `customDomains`, `auditTotalRetentionInDays`, and the upgraded `KeyringAudit_CL` / DCR schema). Do **not** redeploy `v1.0.0` Bicep templates when rolling back the image, or you risk reopening public ingress, re-enabling HTTP logs, or deleting archived `KeyringAudit_CL` rows.
+3. Preview the rollback with `what-if` or `terraform plan` and the adjusted parameters. Stop if the preview would remove network restrictions, lower retention or replace an unexpected resource.
+   - **App Service / Container Apps:** use the same what-if and create steps as above. In Terraform, review the plan before applying it.
+   - **Azure VM:** replace the VM with a compatible previous Compute Gallery image version (`galleryImageId`) that supports IMDS, keeping the existing config vault and managed identity intact.
 4. If `KeyringAudit_CL` gained new columns during the upgrade, leave the table schema as-is; older Keyring builds simply omit the newer columns and Log Analytics accepts the rows. Do not lower `auditTotalRetentionInDays` during a rollback, or Azure deletes archived rows beyond the lower retention window.
 5. Check `/healthz`, `/healthz/audit`, and `/healthz/notify`, sign in, and verify a vault list and secret detail page load cleanly.
 
 **Verification.**
 
-- `/healthz` says `ok`; sign in and open a vault.
+- `/healthz` says `ok`; sign in and open a vault, **Status** (`/status`), and **About** (`/about`, confirming package version, image version, source commit and protective marking).
 - Reopen a saved item link with the same account. Check one known setting on the running site, such as a required owner on **Edit details**, without submitting a change. Compare the effective settings with the saved parameters if anything differs. The [upgrade notes](../../CHANGELOG.md#upgrading-from-100) list the new defaults and the settings 1.0.0 ignores.
-- The running image's `org.opencontainers.image.revision` label is the commit you expected.
-- Check `/healthz/audit` and `/healthz/notify` on each copy. An intentionally unused service returns only `status=off`. Unexpectedly off means check the deployed settings. For an enabled service expect `status=ok` and confirm delivery using SOP 5 or 7. `failed_attempts` counts failures since the process started and can stay nonzero after recovery. Investigate increases or a 503 response with SOP 11.
+- The running image's `org.opencontainers.image.revision` label (and `/about`) matches the commit you expected.
+- Check `/healthz/audit` and `/healthz/notify` on each copy. An intentionally unused service returns only `status=off`. Unexpectedly off means check the deployed settings. For an enabled audit sink expect `status=ok`, `sent > 0`, `last_confirmed` populated (not `unknown`), and `in_flight=0`, and confirm delivery using SOP 5 or 7. `failed_attempts` counts failures since the process started and can stay nonzero after recovery. Investigate increases or a 503 response with SOP 11.
 
 ---
 
@@ -634,7 +634,7 @@ Keyring has no separate vault database to migrate. Rolling back the app does not
 1. Delete each vault's `expiry-to-keyring` Event Grid subscription (alerts.md, the end of "Expiry emails from Keyring").
 2. Retire dedicated Sentinel rules, saved searches and workbooks. Confirm that shared resources still serve their other users.
 3. Preserve console logs, the VM journal where applicable and any required exports. Check the deployed audit settings before removing permissions.
-   - If the audit sink was enabled, locate its Log Analytics workspace by resource ID. Confirm final ingestion, record the last delivery and preserve the audit table before retiring dedicated ingestion rules and endpoints.
+   - If the audit sink was enabled, locate its Log Analytics workspace by resource ID. Confirm final ingestion, record the last delivery and preserve the audit table before retiring dedicated ingestion rules and endpoints. **Terraform:** before running `terraform destroy` on the Keyring stack, detach `KeyringAudit_CL` from Terraform state (`terraform state rm 'module.audit_sink[0].azapi_resource.audit_table[0]'`) so Terraform does not delete the table (even when the workspace lives in another resource group; the module also sets `prevent_destroy = true`).
    - If the audit sink was off, record that fact. Retirement can proceed without a workspace. Preserve any earlier audit records and separately configured diagnostic logs under the retention policy.
 4. Remove dedicated role assignments and access policies, including grants outside the resource group. Remove the Event Grid app role assignment, federated credentials and consent grants. Review outstanding user shares with each vault owner.
 5. If the group contains a retained workspace, archive or any shared resource, keep the group and remove only approved individual resources. Delete a dedicated group only after the records owner has authorised disposal of everything inside it. Record the config vault's soft-delete and purge-protection deadline.
@@ -781,15 +781,15 @@ Use the [single-server exercise](../assurance/recovery.md) to practise interrupt
 
 **When to run.** Back up configuration on every deployment change; test a restore drill at least once before go-live and annually thereafter.
 
-**Who.** Keyring operator (Contributor + User Access Administrator on Keyring's resource group) for Keyring infrastructure; vault owner (**Key Vault Administrator**, or the item-specific **Key Vault Secrets Officer**, **Key Vault Crypto Officer**, or **Key Vault Certificates Officer** roles) for user vault backups.
+**Who.** Keyring operator (**Contributor** + **User Access Administrator** on Keyring's resource group, plus on the audit workspace's resource group when the audit sink is enabled, and **User Access Administrator** on any private ACR or `writeLockAccount` storage account); Entra app registration owner or **Application Administrator** (for federated credentials or client secrets); vault owner (**Key Vault Administrator**, or the item-specific **Key Vault Secrets Officer**, **Key Vault Crypto Officer**, or **Key Vault Certificates Officer** roles) for user vault backups.
 
 **What does and does not need backing up.**
 
 | Asset | Stored where | Backup approach |
 | --- | --- | --- |
-| Active Keyring sessions and transient runtime state | Process RAM only | None; after a restart or host loss, users sign in again. Pending certificate uploads and secret imports in progress, unflushed audit sink rows (up to 10,000 events if the sink was degraded), queued emails not yet accepted by ACS, the 24-hour Event Grid dedupe cache (one duplicate expiry email may follow a rebuild), in-memory rate-limit and refusal-burst counters, single-replica local write claims, and client-secret expiry reminder step state are lost and start fresh on the rebuilt host |
+| Active Keyring sessions and transient runtime state | Process RAM only | None; after a restart or host loss, users sign in again. Pending certificate uploads and secret imports in progress, unflushed audit sink rows (up to 10,000 events if the sink was degraded), queued emails not yet accepted by ACS, the 24-hour Event Grid dedupe cache (one duplicate expiry email may follow a rebuild), in-memory rate-limit, refusal-burst and anonymous-audit omission (`anonymous_audit`) counters, the in-memory emergency break-glass sign-in banner and count (`emergency_used`), single-replica local write claims, and client-secret expiry reminder step state are lost and start fresh on the rebuilt host |
 | Keyring IaC templates, Bicep `.bicepparam` or Terraform `.tfvars` | Private ops Git repo (no secrets) | Version control; commit every setting change |
-| Entra app registration (redirect URIs, delegated permissions, optional `auth_time` claim, federated credential subjects) | Entra ID | Export non-secret manifest (`az ad app show --id <clientId>`) or manage in Terraform (`infra/terraform/modules/entra-app`) |
+| Entra app registration (redirect URIs, delegated permissions, optional `auth_time` claim, `appRoles`, `signInAudience`, federated credential subjects) | Entra ID | Export non-secret manifest (`az ad app show --id <clientId>`) and federated credentials (`az ad app federated-credential list --id <clientId>`), or manage in Terraform (`infra/terraform/modules/entra-app`) |
 | Keyring config vault secrets (`session-secret`, optional `entra-client-secret`) | Config Key Vault (soft delete 90 days + purge protection) | Re-generatable at restore (`openssl rand -base64 48` for `session-secret`; new client secret or federated credential in Entra); never export plaintext values to disk |
 | Keyring audit trail (`KeyringAudit_CL`) | Log Analytics workspace | Configure `auditRetentionInDays` + `auditTotalRetentionInDays` (up to 12 years archive) or Azure Monitor continuous export to immutable storage |
 | User secrets, certificates and keys | User Azure Key Vaults | Soft delete + purge protection (90 days), plus `az keyvault secret/key/certificate backup` encrypted blobs (restorable only within the same Azure subscription and geography) |
@@ -797,10 +797,11 @@ Use the [single-server exercise](../assurance/recovery.md) to practise interrupt
 **Backup steps.**
 
 1. Commit your Bicep parameters or Terraform `.tfvars` (with no secrets) and record the running image digest in your private operations repository.
-2. Export a non-secret snapshot of the Entra app registration:
+2. Export non-secret snapshots of the Entra app registration and its federated identity credentials:
 
    ```sh
-   az ad app show --id <clientId> --query '{displayName:displayName,identifierUris:identifierUris,web:web,api:api,optionalClaims:optionalClaims,requiredResourceAccess:requiredResourceAccess}' > entra-app-snapshot.json
+   az ad app show --id <clientId> --query '{displayName:displayName,signInAudience:signInAudience,identifierUris:identifierUris,web:web,api:api,appRoles:appRoles,optionalClaims:optionalClaims,requiredResourceAccess:requiredResourceAccess}' > entra-app-snapshot.json
+   az ad app federated-credential list --id <clientId> > entra-federated-credentials.json
    ```
 
 3. For user vaults that require offline point-in-time recovery beyond soft delete, back up items as Azure-encrypted blobs (never decrypted locally):
@@ -819,21 +820,37 @@ If only the server failed, follow [server replacement](../assurance/recovery.md#
 
 1. **Rebuilding Keyring itself** (resource group lost or new region):
    - Choose a fresh `configVaultName` (a deleted purge-protected config vault reserves its old name for 90 days).
-   - After creating the fresh RBAC-enabled config vault, grant yourself **Key Vault Secrets Officer** on that config vault before running `az keyvault secret set` (as in [deploy.md step 4](../deploy.md#4-set-the-secrets)), and remove your own grant afterwards if no longer needed.
-   - **Container Apps:** run the two-step deploy from [deploy.md](../deploy.md#3-deploy) — first with `configOnly=true`, then grant yourself **Key Vault Secrets Officer** on the new config vault and set a fresh random `session-secret` (`openssl rand -base64 48`), grant `AcrPull` (if private ACR) and add a federated identity credential for the new managed identity's `principalId` on the Entra app registration (or set a fresh `entra-client-secret`), then deploy again with `configOnly=false`.
+   - After creating the fresh RBAC-enabled config vault, grant yourself **Key Vault Secrets Officer** on that config vault before running `az keyvault secret set` (as in [deploy.md step 4](../deploy.md#4-set-the-secrets)), and remove your own grant afterwards if no longer needed. If `configVaultPrivateEndpointSubnetId` is set, run `az keyvault secret set` from inside that VNet (public access on the config vault is disabled).
+   - **Terraform with an existing audit workspace:** set `create_audit_table = false` so Terraform points the new DCR at the surviving `KeyringAudit_CL` table instead of attempting to recreate it.
+   - **Container Apps:** temporarily override `customDomains` to `[]` (old environment `certificateId` values are invalid in a new environment), run the two-step deploy from [deploy.md](../deploy.md#3-deploy) — first with `configOnly=true`, then set a fresh random `session-secret` (`openssl rand -base64 48`), grant `AcrPull` (if private ACR) and add a federated identity credential for the new managed identity's `principalId` on the Entra app registration (or set a fresh `entra-client-secret`), then deploy again with `configOnly=false`. Re-bind your custom domain and certificate in the new environment, then restore `customDomains` in parameters.
    - **App Service:** deploy `infra/app-service/main.bicep`, set `session-secret` in the new config vault, grant `AcrPull` (if private ACR) and configure the federated credential (or `entra-client-secret`), then refresh Key Vault references and restart the app ([Making Keyring read a changed secret](../deploy.md#making-keyring-read-a-changed-secret)).
-   - **Azure VM:** deploy `infra/vm/main.bicep` with the gallery image, set `session-secret` in the new config vault, configure the federated credential (or `entra-client-secret`), and confirm `keyring.service` starts cleanly via IMDS.
-   - Update custom DNS and reverse proxy targets if the host address changed. [Verify recovery](../assurance/recovery.md#3-verify-recovery-before-admitting-traffic), including sign-in and a vault operation.
+   - **Azure VM:** confirm the Compute Gallery image version is replicated to the target region (`replication_regions` in `infra/vm/packer/keyring.pkr.hcl`), deploy `infra/vm/main.bicep`, set `session-secret` in the new config vault, configure the federated credential (or `entra-client-secret`), and confirm `keyring.service` starts cleanly via IMDS.
+   - **Shared write-lock storage (`writeLockAccount` set):** grant **Storage Blob Data Contributor** on `<writeLockAccount>/blobServices/default/containers/keyring-write-locks` to the rebuilt managed identity's `principalId` (and allow the new subnet/IP on the storage firewall), otherwise reads succeed while every write fails closed with HTTP 503.
+   - **Custom email domain (`notifyDomain` other than `'AzureManaged'`):** override `notifyDomainVerified=false` (Terraform `notify_domain_verified = false`) on the first deploy, add the new domain's DNS verification/SPF/DKIM records, then redeploy with `true`.
+   - **Sentinel (`infra/sentinel/main.bicep`):** update `keyringConfigVaults` with the new `configVaultName` (and `keyringOutboundIps` if outbound IPs changed) and redeploy so the audit-gap and unmatched-read analytic rules do not raise false alerts.
+   - Update custom DNS and reverse proxy targets if the host address changed. [Verify recovery](../assurance/recovery.md#3-verify-recovery-before-admitting-traffic), including sign-in and a controlled write.
    - For federation, compare the saved and current managed identity `principalId` values. Keep the credential if unchanged. If either ID is unknown, stop and confirm with the identity owner. Only if the IDs differ, the replacement works and no remaining installation needs the old identity, remove the credential whose subject matches the retired principal ID.
 2. **Restoring a deleted user vault item:**
-   - Within the vault's soft-delete window (7 to 90 days): recover directly in Keyring under **Deleted secrets / certificates / keys**, or via `az keyvault secret recover --vault-name <vault> --name <secret>`.
+   - Within the vault's soft-delete window (7 to 90 days): recover directly in Keyring under **Deleted secrets / certificates / keys**, or via CLI:
+
+     ```sh
+     az keyvault secret recover --vault-name <vault> --name <secret>
+     az keyvault key recover --vault-name <vault> --name <key>
+     az keyvault certificate recover --vault-name <vault> --name <cert>
+     ```
+
    - From an encrypted backup blob (if the item was purged or moved to a new vault in the same subscription and geography):
 
      ```sh
      az keyvault secret restore --vault-name <target-vault> --file <secret>.blob
+     az keyvault key restore --vault-name <target-vault> --file <key>.blob
+     az keyvault certificate restore --vault-name <target-vault> --file <cert>.blob
      ```
+
+     `restore` fails with **409 Conflict** if an active or soft-deleted item of the same name already exists in `<target-vault>`. Restoring a certificate `.blob` automatically restores its backing key and secret; do not restore the backing key or secret separately.
 
 **Verification.**
 
 - Run a restore drill against a throwaway vault: back up a test secret, delete and purge it, restore from the `.blob` file, and confirm Keyring displays its versions, tags, and value unchanged.
-- Confirm Keyring's rebuilt instance passes `/healthz`, `/healthz/audit`, and a full sign-in + vault read without any manual portal edits.
+- Confirm Keyring's rebuilt instance passes `/healthz` (`200 ok`), a full sign-in, a vault read, **and one controlled write in a test vault** (verifying `writeLockAccount` when enabled) without any manual portal edits.
+- If the audit sink is enabled, verify `/healthz/audit` returns `HTTP 200` with `status=ok`, `sent > 0`, `last_confirmed` populated (not `unknown`), and `in_flight=0` (with `failed_attempts` and `dropped_rejected` not increasing), and confirm the test write's `event_id` lands in `KeyringAudit_CL` before admitting traffic. Also verify `/healthz/notify` (`status=ok` or intentionally `status=off`).

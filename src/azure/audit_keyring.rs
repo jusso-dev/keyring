@@ -211,7 +211,7 @@ pub async fn query(
     workspace_id: &str,
     q: &KeyringQuery,
 ) -> Result<QueryRows<Read>, AzureError> {
-    let Some(result) = super::audit::run_kql(
+    let result = match super::audit::run_kql(
         azure,
         session,
         loganalytics_url,
@@ -219,15 +219,28 @@ pub async fn query(
         q.kql(),
         &q.period.iso(),
     )
-    .await?
-    else {
-        return Ok(QueryRows {
-            partial: false,
-            rows: Read {
-                in_table: Some(0),
-                ..Read::default()
-            },
-        });
+    .await
+    {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return Ok(QueryRows {
+                partial: false,
+                rows: Read {
+                    in_table: Some(0),
+                    ..Read::default()
+                },
+            });
+        }
+        Err(e) if super::used_by::is_missing_table(&e) => {
+            return Ok(QueryRows {
+                partial: false,
+                rows: Read {
+                    in_table: Some(0),
+                    ..Read::default()
+                },
+            });
+        }
+        Err(e) => return Err(e),
     };
     let partial = result.error.is_some();
     let rows = parse(result);

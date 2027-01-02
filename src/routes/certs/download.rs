@@ -157,7 +157,19 @@ async fn require_exportable(
             &vault_path(vault, &format!("/certificates/{name}")),
         ));
     }
-    if bundle.policy.as_ref().is_some_and(|p| p.exportable()) && bundle.sid.is_some() {
+    if bundle.unissued() || bundle.sid.is_none() {
+        return Err(PageError::new(
+            shell,
+            Problem::new(
+                StatusCode::CONFLICT,
+                "No certificate yet",
+                "This certificate hasn't been issued yet, so there's nothing to download. Check the pending request on its page.",
+            )
+            .returning_to(&vault_path(vault, &format!("/certificates/{name}"))),
+        )
+        .into());
+    }
+    if bundle.policy.as_ref().is_some_and(|p| p.exportable()) {
         Ok((shell, bundle))
     } else {
         Err(PageError::new(

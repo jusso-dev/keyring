@@ -476,6 +476,7 @@ pub(super) async fn keepalive(
 struct StatusPage {
     shell: Shell,
     delivery: Option<Delivery>,
+    notify: Option<NotifyDelivery>,
     omitted: u64,
     idle: u64,
     maximum: u64,
@@ -489,6 +490,14 @@ struct Delivery {
     lost: u64,
     degraded: bool,
     reduced: bool,
+}
+
+struct NotifyDelivery {
+    queued: usize,
+    delivered: u64,
+    failed: u64,
+    unknown: u64,
+    degraded: bool,
 }
 
 #[derive(Template)]
@@ -516,12 +525,23 @@ pub(super) async fn status(State(state): State<AppState>, shell: Shell) -> Respo
             reduced: state.config.audit_sink.as_ref().is_some_and(|s| s.minimise),
         }
     });
+    let notify = state.notifier.as_ref().map(|n| {
+        let h = n.health();
+        NotifyDelivery {
+            queued: h.queued,
+            delivered: h.delivered,
+            failed: h.failed + h.dropped_queue_full + h.dropped_at_shutdown,
+            unknown: h.unknown,
+            degraded: h.degraded,
+        }
+    });
     let emergency = state
         .emergency_usage()
         .map(|(at, count)| (crate::audit::rfc3339_millis(at), count));
     render(&StatusPage {
         shell,
         delivery,
+        notify,
         omitted: crate::lock(&state.anonymous_audit).total_omitted,
         idle: state.config.session_idle.as_secs() / 60,
         maximum: state.config.session_max.as_secs() / 60,

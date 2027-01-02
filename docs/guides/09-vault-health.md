@@ -66,7 +66,7 @@ Normal page loads write no event unless the request is refused or denied. Downlo
 
 | Problem | What to do |
 | --- | --- |
-| **Audit logs** warns but **Vaults** says "On, not in Log Analytics" | The vault sends its logs somewhere other than Log Analytics, such as storage or an event hub. That passes here, but Keyring's audit pages can't read it |
+| **Audit logs** passes here, but **Vaults** says "On, not in Log Analytics" (and **Audit** can't read logs) | The vault sends its logs somewhere other than Log Analytics, such as storage or an event hub. That passes here, but Keyring's audit pages can't read it |
 | A check says Unknown | Keyring couldn't read it as you. You may need Key Vault Reader on that vault, or, where it uses access policies, a policy that lets you list its secrets, certificates and keys |
 | **Defender for Key Vault** warns that it is off | Ask whoever looks after Microsoft Defender for Cloud to turn on the Key Vault plan for that subscription |
 | **Defender for Key Vault** warns about open alerts | Open **Defender alerts** to investigate. If the vault is no longer visible, the page and CSV flag the filter and keep any matching historical alerts. When the alert limit is reached, more closed alerts may match in Defender for Cloud |

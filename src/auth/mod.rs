@@ -125,13 +125,14 @@ pub async fn require_session(
     };
     let return_to = return_to::sanitise(return_to.as_deref());
     let mut target = format!("/auth/sign-in?return_to={}", return_to::encode(&return_to));
-    match (is_get, id.is_some()) {
+    match (is_get, id.as_deref()) {
         // Whether or not the cookie is still there: another tab may have been
         // sent here first, or signed out, and taken it away.
         (false, _) => target.push_str("&reason=unsaved"),
-        (true, true) => target.push_str("&reason=expired"),
+        (true, Some("locked")) => target.push_str("&reason=locked"),
+        (true, Some(_)) => target.push_str("&reason=expired"),
         // No session cookie at all: nobody was signed out.
-        (true, false) => {}
+        (true, None) => {}
     }
     // The cookie is left alone. It names nothing, so it does no harm, and by
     // now the browser may have a new one: another tab signed in again while

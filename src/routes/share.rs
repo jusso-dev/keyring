@@ -1736,7 +1736,8 @@ async fn read_mine(
                 !p.is_new(now_ts())
                     && standing.as_ref().is_some_and(|all| {
                         let at = p.scope.to_ascii_lowercase();
-                        !all.iter().any(|(s, who)| *s == at && *who == p.principal_id)
+                        !all.iter()
+                            .any(|(s, who)| *s == at && *who == p.principal_id)
                     })
             };
             for p in list
@@ -1748,7 +1749,10 @@ async fn read_mine(
                 }
             }
         }
-        Err(_) => notes.push("Shares you made through PIM aren't listed: PIM isn't available here, or Keyring couldn't read them.".to_owned()),
+        Err(e) if !share::falls_back(&e) => notes.push(
+            "Shares you made through PIM aren't listed: Keyring couldn't read them.".to_owned(),
+        ),
+        Err(_) => {}
     }
     let mut ids: Vec<String> = with_me.iter().filter_map(|r| r.by.clone()).collect();
     ids.extend(by_me.iter().map(|r| r.1.clone()));

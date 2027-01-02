@@ -136,6 +136,25 @@ impl Row {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unavailable {
+    /// The person can't read the workspace.
+    Access,
+    /// The configured audit workspace wasn't found.
+    WorkspaceGone,
+    /// `KeyringAudit_CL` is on the Basic or Auxiliary plan.
+    TablePlan,
+}
+
+impl Unavailable {
+    fn status(self) -> StatusCode {
+        match self {
+            Self::Access => StatusCode::FORBIDDEN,
+            Self::WorkspaceGone | Self::TablePlan => StatusCode::NOT_FOUND,
+        }
+    }
+}
+
 #[derive(Template)]
 #[template(path = "audit_keyring.html")]
 struct KeyringPage {
@@ -147,8 +166,8 @@ struct KeyringPage {
     /// Each action's code and its plain label, for the filter.
     actions: Vec<(&'static str, &'static str)>,
     rows: Vec<Row>,
-    /// The person can't read the workspace.
-    no_access: bool,
+    /// Why Keyring's audit workspace couldn't be read.
+    unavailable: Option<Unavailable>,
     capped: bool,
     /// As on the page of Key Vault's log.
     older_url: Option<String>,
@@ -162,6 +181,20 @@ struct KeyringPage {
     /// See [`since_notice`].
     since: Option<String>,
     errors: FieldErrors,
+}
+
+impl KeyringPage {
+    fn no_access(&self) -> bool {
+        self.unavailable == Some(Unavailable::Access)
+    }
+
+    fn workspace_gone(&self) -> bool {
+        self.unavailable == Some(Unavailable::WorkspaceGone)
+    }
+
+    fn table_plan(&self) -> bool {
+        self.unavailable == Some(Unavailable::TablePlan)
+    }
 }
 
 /// The checked query, or the field at fault.
@@ -218,7 +251,7 @@ fn empty_page(shell: Shell, vault: &str, filter: &KeyringFilter) -> KeyringPage 
             .map(|a| (a.as_str(), a.label()))
             .collect(),
         rows: Vec::new(),
-        no_access: false,
+        unavailable: None,
         capped: false,
         partial: false,
         since: None,
@@ -226,18 +259,20 @@ fn empty_page(shell: Shell, vault: &str, filter: &KeyringFilter) -> KeyringPage 
     }
 }
 
-/// Read the events, as the person. `Ok(None)` when they can't read the
-/// workspace.
+/// Read the events, as the person. `Ok(Err(_))` when the workspace can't be
+/// queried for a known reason.
 async fn load(
     state: &AppState,
     session: &CurrentSession,
     workspace: &str,
     q: &KeyringQuery,
-) -> Result<Option<QueryRows<audit_keyring::Read>>, AzureError> {
+) -> Result<Result<QueryRows<audit_keyring::Read>, Unavailable>, AzureError> {
     let url = &state.config.loganalytics_url;
     match audit_keyring::query(&state.azure, &session.0, url, workspace, q).await {
-        Ok(read) => Ok(Some(read)),
-        Err(AzureError::Status { status: 403, .. }) => Ok(None),
+        Ok(read) => Ok(Ok(read)),
+        Err(AzureError::Status { status: 403, .. }) => Ok(Err(Unavailable::Access)),
+        Err(AzureError::Status { status: 404, .. }) => Ok(Err(Unavailable::WorkspaceGone)),
+        Err(e) if crate::azure::used_by::is_other_plan(&e) => Ok(Err(Unavailable::TablePlan)),
         Err(e) => Err(e),
     }
 }
@@ -286,7 +321,7 @@ pub(super) async fn page(
         }
     };
     match load(&state, &session, workspace, &q).await {
-        Ok(Some(read)) => {
+        Ok(Ok(read)) => {
             page.capped = read.rows.events.len() >= MAX_ROWS as usize;
             if let Some(older) = super::audit::older_than(&read.rows.events, |e| &e.time) {
                 page.older_url = Some(here(&vault, &filter, &format!("&before={}", older.before)));
@@ -296,7 +331,7 @@ pub(super) async fn page(
             page.since = since_notice(&read, q.period);
             page.rows = read.rows.events.iter().map(Row::from).collect();
         }
-        Ok(None) => page.no_access = true,
+        Ok(Err(why)) => page.unavailable = Some(why),
         Err(e) => return Err(load_problem(page.shell, &e, &vault, &filter)),
     }
     Ok(render(&page).into_response())
@@ -327,12 +362,12 @@ pub(super) async fn csv(
         }
     };
     let read = match load(&state, &session, workspace, &q).await {
-        Ok(Some(read)) => read,
+        Ok(Ok(read)) => read,
         // The page says why there is nothing to save.
-        Ok(None) => {
+        Ok(Err(why)) => {
             let mut page = empty_page(shell, &vault, &filter);
-            page.no_access = true;
-            return Ok((StatusCode::FORBIDDEN, render(&page)).into_response());
+            page.unavailable = Some(why);
+            return Ok((why.status(), render(&page)).into_response());
         }
         Err(e) => return Err(load_problem(shell, &e, &vault, &filter)),
     };

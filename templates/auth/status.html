@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
 {% block title %}Status - Keyring{% endblock %}
+{% block emergency_notice %}{% endblock %}
 {% block content %}
 <div class="page-head">
   <h1>Status</h1>
@@ -34,6 +35,19 @@
 {% if omitted > 0 %}
 <dl><dt>Anonymous events omitted since start</dt><dd>{{ omitted }}</dd></dl>
 <p>Keyring records up to 60 anonymous failures and sign-in redirects per minute. Excess events are omitted before sending and counted separately from delivery losses.</p>
+{% endif %}
+<h2>Email notifications</h2>
+{% if let Some(n) = notify %}
+{% if n.degraded || n.failed > 0 || n.unknown > 0 %}<p class="notice notice-warn"><strong>Needs action.</strong> Check email delivery and <code>/healthz/notify</code> for failures or unknown outcomes.</p>{% endif %}
+<dl>
+  <dt>Waiting to send</dt><dd>{{ n.queued }}</dd>
+  <dt>Delivered since start</dt><dd>{{ n.delivered }}</dd>
+  <dt>Failed or dropped since start</dt><dd>{{ n.failed }}</dd>
+  <dt>Outcome unknown since start</dt><dd>{{ n.unknown }}</dd>
+</dl>
+<p>Counts cover this process only. Earlier deliveries and failures are unknown after a restart.</p>
+{% else %}
+<p>Email notifications are off for this installation.</p>
 {% endif %}
 <h2>Emergency access</h2>
 {% if let Some((when, count)) = emergency %}

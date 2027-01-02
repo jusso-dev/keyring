@@ -55,11 +55,11 @@ Everyone who uses Keyring.
 
 6. Narrow the list if it is long: type in **Search**, pick a **Subscription**, or open **Filter** and type a **Tag** such as `env` or `env=prod`, then press Enter or select **Apply**. **Clear** removes the filters.
 
-7. Select **Open** on the vault you want. If it isn't listed but you know you can use it, type its name under **Open a vault that isn't listed**.
+7. Select **Open** on the vault you want. If it isn't listed but you know you can use it, type its name under **Open a vault that isn't listed** (or **Open a vault by its name** when the list is empty).
 
    Keyring shows that vault's secrets. After **Open** it also says "Now working in kv-payments-prod." The top bar now shows **Vault** and the vault's name, with **Change vault** to pick another.
 
-   Until you choose one, **Secrets**, **Certificates** and **Keys** in the menu open the list of vaults.
+   Until you choose one, **Secrets**, **Certificates**, **Keys**, **Access** and **My access** in the menu open the list of vaults.
 
 ### Search every vault
 
@@ -85,7 +85,7 @@ Everyone who uses Keyring.
 
 10. Select **Status** beside your name. Compare each effective limit with the recommendation. The first limit reached ends the session. Only the deployment administrator can change these settings.
 
-    Check **Audit delivery** on the same page. A timestamp means the ingestion service accepted a batch. Waiting includes retries. Losses cover this process since it started. After a restart, the previous delivery time and losses are unknown. Report a growing backlog or lost events to your administrator.
+    Check **Audit delivery** and **Email notifications** on the same page. A timestamp means the ingestion service accepted a batch. Waiting includes retries. Losses cover this process since it started. After a restart, the previous delivery time and losses are unknown. Report a growing backlog, degraded status or lost events to your administrator. Select **About** beside **Status** for the build version, source commit, licence and support details.
 
     ![Status compares session limits and shows that audit delivery is off on this installation.](../images/guides/01-session-status.png)
 
@@ -111,7 +111,7 @@ Everyone who uses Keyring.
 | --- | --- |
 | Either session limit has been reached | **Sign in to Keyring** with "Your session has ended. Sign in again to carry on." |
 | You were signed out while saving a form | "You were signed out before that was saved, so nothing changed. Sign in again, then enter it again." |
-| You can't see any vaults | "You can't see any vaults yet." with what to ask for: the Reader role where your team's vaults live, plus a Key Vault role |
+| You can't see any vaults | Home says "Azure lists no vaults for you. One shows here once you have the Reader role on it." **Vaults** says "You can't see any vaults yet." with what to ask for: the Reader role where your team's vaults live, plus a Key Vault role |
 | A form came from somewhere other than Keyring, or from a tab opened before you last signed in | "This request didn't come from Keyring, so it was refused. Go back to Keyring and try again." or **That didn't go through** |
 | You have two vaults open in two tabs | Each tab stays on its own vault. A form saves to the vault that its page names |
 

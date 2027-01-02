@@ -892,7 +892,6 @@ struct SetPage {
     /// is shown prominently.
     show_duplicate_confirm: bool,
     back_url: String,
-    owner_options: Vec<String>,
 }
 
 /// The form's address for these vaults and, when it could be one, this name.
@@ -1164,7 +1163,6 @@ pub(super) async fn set_form(
         errors: FieldErrors::new(),
         show_duplicate_confirm: false,
         back_url,
-        owner_options: Vec::new(),
     }))
 }
 
@@ -1879,7 +1877,6 @@ async fn check_and_write(
             errors,
             show_duplicate_confirm,
             back_url,
-            owner_options: Vec::new(),
         }));
     }
 

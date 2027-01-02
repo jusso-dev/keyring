@@ -385,14 +385,18 @@ async fn csv_has_the_vault_and_guards_formulas() {
         lines[0],
         "Vault,Time (UTC),Who,Action,Operation,Item,Outcome,Result,Client IP"
     );
-    assert!(lines.iter().any(|l| l.starts_with("kv-b,2026-11-09 11:00:00 UTC,sam@example.com,Viewed secret value,SecretGet,api-token,Allowed,200 OK")), "{csv}");
+    assert!(lines.iter().any(|l| l.starts_with("kv-b,2026-11-09T11:00:00Z,sam@example.com,Viewed secret value,SecretGet,api-token,Allowed,200 OK")), "{csv}");
     assert!(csv.contains(",'=cmd,"), "formula guarded: {csv}");
 
     let csv = body_text(w.get("/audit.csv?report=refused").await).await;
     assert!(csv.starts_with("Vault,Who,Refused,Last refused (UTC),Operations\r\n"));
     assert!(
-        csv.contains("kv-a,eve@example.com,2,2026-11-09 12:01:00 UTC,\"SecretGet, SecretList\""),
+        csv.contains("kv-a,eve@example.com,2,2026-11-09T12:01:00Z,\"SecretGet, SecretList\""),
         "{csv}"
+    );
+    assert!(
+        !csv.contains(", UTC,"),
+        "empty timestamps must not render bare UTC: {csv}"
     );
 }
 

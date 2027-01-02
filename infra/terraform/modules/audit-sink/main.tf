@@ -87,7 +87,12 @@ resource "azapi_resource" "audit_table" {
   }
 
   # Not a validation: one that reads another variable needs Terraform 1.9.
+  # Guard KeyringAudit_CL from accidental `terraform destroy` of the app stack:
+  # remove from state first (`terraform state rm 'module.audit_sink[0].azapi_resource.audit_table[0]'`)
+  # before destroying Keyring when preserving audit history.
   lifecycle {
+    prevent_destroy = true
+
     precondition {
       condition     = local.total_retention >= var.retention_in_days && (local.total_retention <= 730 || contains([1095, 1460, 1826, 2191, 2556, 2922, 3288, 3653, 4018, 4383], local.total_retention))
       error_message = "total_retention_in_days must be at least retention_in_days, and up to 730 or one of 1095, 1460, 1826, 2191, 2556, 2922, 3288, 3653, 4018, 4383."

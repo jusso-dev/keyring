@@ -29,6 +29,10 @@ One row per event. The columns are `COLUMNS` in `src/audit/sink.rs`, listed with
 | --- | --- |
 | `TimeGenerated` | When, UTC |
 | `EventId` | A random ID for the event |
+| `EventSequence` | Monotonic per-process sequence number |
+| `CorrelationId` | Request correlation ID linking related events |
+| `ActorKind` | Whether the event was triggered by a `user`, `service` or `anonymous` caller |
+| `AuditTarget` | Structured target summary (for example `vault/item` or startup `settings.applied` summary) |
 | `SchemaVersion` | `1` |
 | `Action` | What was done: `secret.reveal`, `secret.import`, `certificate.download_private_key`, `secret.purge`, `session.sign_in` and the rest in deploy.md |
 | `Outcome` | `success`, `denied` (Azure, Entra or PIM said no), `refused` (Keyring's own check said no) or `failed` |
@@ -124,7 +128,7 @@ All Keyring detections query `KeyringAudit_CL` and Key Vault's Log Analytics dia
 
 | ASIM field | From |
 | --- | --- |
-| `EventType` | `Read` for `secret.reveal`, `secret.copy.read` and `certificate.download_private_key`; `Create` for create, upload, import and rotate; `Delete` for delete, purge and cancel; `Set` for set, update, enable and disable, rollback, bulk update, set across environments and the write of a copy (`secret.copy.write`); `Enable` for `role.activate` and `share.grant`; `Disable` for `role.deactivate` and `share.revoke`; `Other` for the rest (recover, `request.refused`, `access.request`, `notify.*`) |
+| `EventType` | `Read` for `secret.reveal`, `secret.copy.read`, `certificate.download_private_key` and `export.csv`; `Create` for create, upload, import and rotate; `Delete` for delete, purge and cancel; `Set` for set, update, enable and disable, rollback, bulk update, set across environments, the write of a copy (`secret.copy.write`), `settings.vault.set` and `settings.applied`; `Enable` for `role.activate` and `share.grant`; `Disable` for `role.deactivate` and `share.revoke`; `Other` for the rest (recover, `request.refused`, `access.request`, `notify.*`) |
 | `EventSubType` | `Recover` for the recover actions |
 | `EventResult` | `Success` for `success`, `Partial` for a role or share that PIM holds until somebody approves it (the approval writes no event here), otherwise `Failure` |
 | `EventResultDetails` | "Denied by Azure", "Refused by Keyring", "Failed", "Waiting for approval", or "Unknown" when Azure gave no clear answer and the change may have been made |
@@ -148,7 +152,7 @@ All Keyring detections query `KeyringAudit_CL` and Key Vault's Log Analytics dia
 
 The parser reads the columns added after the first release (`Role*`, `Notify*`, `RevealLimit*` and `Share*`) with `column_ifexists`, so it keeps working on a `KeyringAudit_CL` table made before those columns were added. Run the audit sink template again to add them.
 
-`session.*` events (sign-in, failed sign-in, sign-out, expiry) are left out: they belong to ASIM's Authentication schema, which has no Keyring parser yet. `NewValue` is always empty, because Keyring never logs a value.
+`session.*` events (sign-in, emergency break-glass sign-in `session.emergency_sign_in`, failed sign-in, sign-out, expiry, sign-in redirect) are left out of `vimAuditEventKeyring`: they belong to ASIM's Authentication schema, which has no Keyring parser yet. Query `KeyringAudit_CL | where Action == "session.emergency_sign_in"` directly for break-glass sign-in detections. `NewValue` is always empty, because Keyring never logs a value.
 
 `Keyring` isn't one of ASIM's registered vendor and product names, so the ASIM data tester may note it. That is expected.
 

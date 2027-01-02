@@ -541,3 +541,47 @@ async fn a_certificate_that_should_have_renewed_says_that_it_hasnt() {
         assert_eq!(html.contains(&says), missed, "{left}: {html}");
     }
 }
+
+#[tokio::test]
+async fn unissued_exportable_certificate_download_key_returns_409_not_403() {
+    let w = support::world().await;
+    let s = &w.kv.state;
+    s.cert_extra
+        .issuers
+        .lock()
+        .unwrap()
+        .push("DigiCert-OV".into());
+    w.post(
+        "/v/kv-test/certificates/-/new",
+        &[
+            ("name", "waiting"),
+            ("common_name", "waiting.example.com"),
+            ("validity_months", "12"),
+            ("issuer", "DigiCert-OV"),
+            ("key", "RSA-2048"),
+            ("exportable", "on"),
+            ("format", "pfx"),
+            ("renewal", "auto"),
+            ("renew_days", "30"),
+        ],
+    )
+    .await;
+    let res = w.get("/v/kv-test/certificates/waiting/download-key").await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let html = body_text(res).await;
+    assert!(html.contains("No certificate yet"), "{html}");
+    assert!(
+        !html.contains("This certificate&#39;s private key can&#39;t be downloaded"),
+        "{html}"
+    );
+
+    // Certificate Edit details help includes reveal limit in the 15-tag count.
+    s.add_cert("web-tls", true, "UEZY");
+    let (status, edit_html) = w.page("/v/kv-test/certificates/web-tls/details").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        edit_html
+            .contains("Up to 15 in all, with the description, owner, notify and reveal limit."),
+        "{edit_html}"
+    );
+}

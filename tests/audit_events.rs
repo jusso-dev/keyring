@@ -1562,3 +1562,85 @@ async fn an_accepted_certificate_create_is_a_success() {
     assert_eq!(ev["outcome"], "refused");
     assert_eq!(ev["reason_code"], "invalid_request");
 }
+
+#[tokio::test]
+async fn settings_applied_quotes_audit_target_in_text_logs() {
+    let capture = Capture::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(keyring::telemetry::filter(
+            tracing_subscriber::filter::LevelFilter::WARN,
+        ))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(capture.clone()),
+        );
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let w = support::world_with(&[("KEYRING_PROTECTIVE_MARKING", "OFFICIAL: Sensitive")]).await;
+    keyring::audit::settings_applied(&w.state);
+    let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        text.contains("audit_target=\"")
+            && text.contains("protective_marking=OFFICIAL: Sensitive emergency_account=false\""),
+        "text log must quote multi-token audit_target: {text}"
+    );
+}
+
+#[test]
+fn infra_audit_minimise_descriptions_cover_stdout_and_table() {
+    for (name, body) in [
+        (
+            "infra/app-service/main.bicep",
+            include_str!("../infra/app-service/main.bicep"),
+        ),
+        (
+            "infra/app-service/main.example.bicepparam",
+            include_str!("../infra/app-service/main.example.bicepparam"),
+        ),
+        (
+            "infra/container-apps/main.bicep",
+            include_str!("../infra/container-apps/main.bicep"),
+        ),
+        (
+            "infra/container-apps/main.example.bicepparam",
+            include_str!("../infra/container-apps/main.example.bicepparam"),
+        ),
+        (
+            "infra/vm/main.bicep",
+            include_str!("../infra/vm/main.bicep"),
+        ),
+        (
+            "infra/vm/main.example.bicepparam",
+            include_str!("../infra/vm/main.example.bicepparam"),
+        ),
+        (
+            "infra/terraform/stacks/app-service/variables.tf",
+            include_str!("../infra/terraform/stacks/app-service/variables.tf"),
+        ),
+        (
+            "infra/terraform/stacks/app-service/terraform.tfvars.example",
+            include_str!("../infra/terraform/stacks/app-service/terraform.tfvars.example"),
+        ),
+        (
+            "infra/terraform/stacks/container-apps/variables.tf",
+            include_str!("../infra/terraform/stacks/container-apps/variables.tf"),
+        ),
+        (
+            "infra/terraform/stacks/container-apps/terraform.tfvars.example",
+            include_str!("../infra/terraform/stacks/container-apps/terraform.tfvars.example"),
+        ),
+        (
+            "infra/terraform/stacks/vm/variables.tf",
+            include_str!("../infra/terraform/stacks/vm/variables.tf"),
+        ),
+        (
+            "infra/terraform/stacks/vm/terraform.tfvars.example",
+            include_str!("../infra/terraform/stacks/vm/terraform.tfvars.example"),
+        ),
+    ] {
+        assert!(
+            !body.contains("HTTPS audit stream") && !body.contains("HTTPS stream"),
+            "{name} still implies audit_minimise only affects the HTTPS stream"
+        );
+    }
+}

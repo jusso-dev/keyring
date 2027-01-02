@@ -274,6 +274,8 @@ struct Queue {
     reservations: usize,
     in_flight: usize,
     last_confirmed: Option<SystemTime>,
+    /// Wake the sender early (used on startup to probe the sink right away).
+    flush_soon: bool,
     /// The sender has ended.
     closed: bool,
 }
@@ -390,10 +392,25 @@ impl AuditSink {
         sink
     }
 
+    /// Ask the background sender to flush what is queued without waiting for
+    /// `flush_every` (used at startup so `settings.applied` probes the endpoint
+    /// immediately).
+    pub fn flush_now(&self) {
+        let mut q = lock(&self.queue);
+        if !q.closed && !q.rows.is_empty() {
+            q.flush_soon = true;
+            drop(q);
+            self.wake.notify_one();
+        }
+    }
+
     pub(crate) fn reserve(self: &Arc<Self>) -> Option<Reservation> {
         let mut q = lock(&self.queue);
+        let ever_confirmed = q.last_confirmed.is_some();
+        let startup_probe_pending = !ever_confirmed && (q.in_flight > 0 || q.flush_soon);
         if q.rows.len() + q.reservations >= self.tuning.queue_capacity
-            || self.degraded_sender()
+            || startup_probe_pending
+            || self.degraded_sender(ever_confirmed)
             || *self.stop.borrow()
             || self.stop.is_closed()
         {
@@ -450,10 +467,14 @@ impl AuditSink {
     }
 
     /// True once sending has failed for longer than
-    /// [`Tuning::degraded_after`] with no success since.
+    /// [`Tuning::degraded_after`] with no success since, or immediately if a
+    /// cold-started sink is already failing before any batch has been
+    /// confirmed.
     pub fn degraded(&self) -> bool {
         let q = lock(&self.queue);
-        q.rows.len() + q.reservations >= self.tuning.queue_capacity || self.degraded_sender()
+        let ever_confirmed = q.last_confirmed.is_some();
+        q.rows.len() + q.reservations >= self.tuning.queue_capacity
+            || self.degraded_sender(ever_confirmed)
     }
 
     fn degraded_for(&self) -> Duration {
@@ -463,23 +484,25 @@ impl AuditSink {
             .max(Duration::from_secs(600))
     }
 
-    fn degraded_sender(&self) -> bool {
+    fn degraded_sender(&self, ever_confirmed: bool) -> bool {
         let degraded_for = self.degraded_for();
         lock(&self.failing).is_some_and(|f| {
+            let cold_start_failing = !ever_confirmed && f.retrying;
             let retrying_too_long = f.retrying && f.since.elapsed() >= self.tuning.degraded_after;
             let repeated_rejects = f.last.saturating_duration_since(f.since)
                 >= self.tuning.degraded_after
                 && f.last.elapsed() < degraded_for;
-            retrying_too_long || repeated_rejects
+            cold_start_failing || retrying_too_long || repeated_rejects
         })
     }
 
     pub fn health(&self) -> Health {
         let c = &self.counts;
         let q = lock(&self.queue);
+        let ever_confirmed = q.last_confirmed.is_some();
         Health {
             degraded: q.rows.len() + q.reservations >= self.tuning.queue_capacity
-                || self.degraded_sender(),
+                || self.degraded_sender(ever_confirmed),
             queued: q.rows.len(),
             in_flight: q.in_flight,
             last_confirmed: q.last_confirmed,
@@ -543,8 +566,10 @@ impl AuditSink {
                 () = self.wake.notified() => false,
                 _ = stop.wait_for(|s| *s) => break,
             };
+            let flush_soon = std::mem::take(&mut lock(&self.queue).flush_soon);
+            let flush_all = timed || flush_soon;
             loop {
-                if !timed && lock(&self.queue).rows.len() < self.tuning.batch_max {
+                if !flush_all && lock(&self.queue).rows.len() < self.tuning.batch_max {
                     break;
                 }
                 let Some(batch) = self.next_batch() else {

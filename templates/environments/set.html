@@ -51,7 +51,7 @@
 
   <h2 class="form-heading">Ownership and notes</h2>
   {% call ui::description_field(form.description, "secret") %}{% endcall %}
-  {% call ui::owner_fields(form.owners, owner_options, crate::routes::lifecycle::Kind::Secret) %}{% endcall %}
+  {% call ui::owner_fields(form.owners, form.tags.suggest.owners, crate::routes::lifecycle::Kind::Secret) %}{% endcall %}
   {% call ui::reveal_field(form.reveal, "secret", "As it is now, or no limit on a new secret") %}{% endcall %}
   {% call ui::tag_field(form.tags, "Up to 15 in all, with the description, owner, notify and reveal limit.") %}{% endcall %}
 

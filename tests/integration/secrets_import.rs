@@ -89,6 +89,11 @@ async fn env_file_previews_names_then_imports() {
         .post("/v/kv-test/secrets/-/import/confirm", &[("import_id", id)])
         .await;
     assert_eq!(res.status(), StatusCode::GONE);
+    let gone = body_text(res).await;
+    assert!(
+        gone.contains("signing out, or restarting Keyring clears the previous file without changing Azure Key Vault"),
+        "{gone}"
+    );
 }
 
 #[tokio::test]

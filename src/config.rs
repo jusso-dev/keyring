@@ -392,6 +392,12 @@ impl Config {
                     reason: "Set ENTRA_CLIENT_SECRET or KEYRING_FEDERATED_IDENTITY_CLIENT_ID, not both. To keep the client secret and use the identity only for the audit sink, set KEYRING_MANAGED_IDENTITY_CLIENT_ID instead".into(),
                 });
             }
+            Some(secret) if secret.to_ascii_lowercase().starts_with("replace-me") => {
+                return Err(ConfigError::Invalid {
+                    name: "ENTRA_CLIENT_SECRET",
+                    reason: "is still the placeholder from .env.example. Set your app registration's client secret value, or unset it to use KEYRING_MANAGED_IDENTITY_CLIENT_ID".into(),
+                });
+            }
             Some(secret) => ClientCredential::Secret(Secret::new(secret)),
             None => ClientCredential::ManagedIdentity,
         };
@@ -2220,6 +2226,19 @@ pub(crate) mod tests {
         let config = load(&env).unwrap();
         assert!(matches!(config.credential, ClientCredential::Secret(_)));
         assert!(config.managed_identity.is_some());
+    }
+
+    #[test]
+    fn entra_client_secret_placeholder_is_rejected() {
+        for placeholder in ["replace-me", "replace-me-with-secret", "REPLACE-ME"] {
+            let mut env = sample_env();
+            env.insert("ENTRA_CLIENT_SECRET", placeholder.into());
+            assert_eq!(invalid(&env), "ENTRA_CLIENT_SECRET", "{placeholder}");
+
+            let mut with_mi = new_identity_env();
+            with_mi.insert("ENTRA_CLIENT_SECRET", placeholder.into());
+            assert_eq!(invalid(&with_mi), "ENTRA_CLIENT_SECRET", "{placeholder}");
+        }
     }
 
     #[test]

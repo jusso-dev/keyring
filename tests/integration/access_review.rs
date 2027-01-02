@@ -1176,3 +1176,52 @@ async fn sign_off_marks_unread_eligibility_beside_each_item() {
         }
     }
 }
+
+#[tokio::test]
+async fn access_review_csv_includes_vault_access_rows_when_no_matching_items() {
+    // 1. Empty vault with a vault-wide role assignment.
+    let w = support::world().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![vault_row("kv-test", "sub-a", true)];
+    *w.arm.state.diagnostics.lock().unwrap() = Some(settings_to("logs", true));
+    w.arm.state.authz.lock().unwrap().assignments = vec![a(VAULT, SECRETS_USER, ALICE, "User")];
+    let (_, csv) = get_csv(&w).await;
+    assert!(
+        csv.lines()
+            .any(|l| l.starts_with("kv-test,VAULT ACCESS,") && l.contains(ALICE)),
+        "empty vault must still report vault-wide access in CSV: {csv}"
+    );
+    assert!(csv.lines().all(|l| cells(l).len() == 17));
+
+    // 2. Reader-only auditor (items return 403) with a vault-wide role assignment.
+    let w = world(true).await;
+    *w.kv.state.fail.lock().unwrap() = Some((403, "Forbidden"));
+    let (_, csv) = get_csv(&w).await;
+    assert!(
+        csv.lines()
+            .any(|l| l.starts_with("kv-test,VAULT ACCESS,") && l.contains(ALICE)),
+        "Reader-only CSV must still report vault-wide access: {csv}"
+    );
+    assert!(csv.lines().all(|l| cells(l).len() == 17));
+
+    // 3. Vault containing only secrets, while a principal holds a keys-only vault role.
+    let w = support::world().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![vault_row("kv-test", "sub-a", true)];
+    *w.arm.state.diagnostics.lock().unwrap() = Some(settings_to("logs", true));
+    w.kv.state.put("only-secret", "v");
+    w.arm.state.authz.lock().unwrap().assignments = vec![
+        a(VAULT, SECRETS_USER, ALICE, "User"),
+        a(VAULT, CRYPTO_USER, CAROL, "Group"),
+    ];
+    let (_, csv) = get_csv(&w).await;
+    assert!(
+        csv.lines()
+            .any(|l| l.starts_with("kv-test,VAULT ACCESS,") && l.contains(CAROL)),
+        "uncovered keys-only vault role must appear as VAULT ACCESS row: {csv}"
+    );
+    assert!(
+        !csv.lines()
+            .any(|l| l.starts_with("kv-test,VAULT ACCESS,") && l.contains(ALICE)),
+        "already-covered secrets role need not be duplicated as VAULT ACCESS: {csv}"
+    );
+    assert!(csv.lines().all(|l| cells(l).len() == 17));
+}

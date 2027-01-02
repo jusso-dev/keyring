@@ -26,8 +26,7 @@ It listens on `127.0.0.1:3999` (or `KEYRING_DEMO_PORT`) and prints a line `KEYRI
 3. Start Keyring, with Rust or Docker:
 
    ```sh
-   set -a; . ./.env; set +a
-   cargo run
+   (set -ae; . ./.env; exec cargo run)
    ```
 
    ```sh
@@ -35,7 +34,7 @@ It listens on `127.0.0.1:3999` (or `KEYRING_DEMO_PORT`) and prints a line `KEYRI
    docker run --rm -p 3000:3000 --env-file .env --read-only --cap-drop ALL --security-opt no-new-privileges keyring
    ```
 
-4. Open `http://localhost:3000` (use the exact host from `APP_BASE_URL`, not `http://127.0.0.1:3000`, or form submissions will fail the origin check).
+4. Open `http://localhost:3000` (use the exact host from `APP_BASE_URL`, not `http://127.0.0.1:3000`, or sign-in will fail with "Sign-in expired" because the login cookie is tied to the wrong host, and form submissions can fail the origin check).
 
 Use a test vault first. Keyring acts as you, so it can change anything your roles allow.
 

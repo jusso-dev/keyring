@@ -403,7 +403,7 @@ Client secrets expire (after two years at most, often sooner by policy). When on
 
 #### Option B: managed identity (Azure deployments, nothing to rotate)
 
-On App Service or Container Apps, the app registration can trust the user-assigned managed identity that Keyring runs as. Keyring then sends a short-lived token from that identity instead of a secret. There is no secret to store, rotate or leak.
+On App Service, Container Apps or an Azure VM, the app registration can trust the user-assigned managed identity that Keyring runs as. Keyring then sends a short-lived token from that identity instead of a secret. There is no secret to store, rotate or leak.
 
 1. Deploy Keyring with a user-assigned managed identity. The Bicep templates in `infra/` already create one (`<name>-id`). Note its **client ID** and its **principal (object) ID**:
 
@@ -429,7 +429,7 @@ On App Service or Container Apps, the app registration can trust the user-assign
    az ad app federated-credential create --id <app client ID> --parameters credential.json
    ```
 
-4. Set `KEYRING_MANAGED_IDENTITY_CLIENT_ID` to the identity's client ID, and leave `ENTRA_CLIENT_SECRET` unset. With the Bicep templates, set `useFederatedCredential` to `true`. Keyring also needs `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`, which App Service and Container Apps set themselves once a managed identity is assigned.
+4. Set `KEYRING_MANAGED_IDENTITY_CLIENT_ID` to the identity's client ID, and leave `ENTRA_CLIENT_SECRET` unset. With the Bicep templates, set `useFederatedCredential` to `true`. On App Service and Container Apps, Keyring uses `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`, which the platform sets itself once a managed identity is assigned. On an Azure VM, set `KEYRING_MANAGED_IDENTITY_MODE=imds` instead (the VM templates set this).
 
 Entra accepts a wrong issuer, subject or audience when you create the credential and only fails later, at sign-in. If sign-in fails after this, check those three values first. The audience above is for the global Entra cloud.
 
@@ -517,7 +517,7 @@ Set these as environment variables. Don't commit them. Keyring checks every sett
 | `ENTRA_CLIENT_SECRET` | Required unless the managed identity is set | The client secret value from step 2, option A |
 | `ENTRA_API_SCOPE` | `api://<client ID>/access_as_user` | The scope Keyring asks for at sign-in (step 3) |
 | `APP_BASE_URL` | Required | Public URL of this app, used for redirects and to check that form posts come from Keyring. Must be `https://` except for `http://localhost`. Scheme, host and port only: Keyring must be at the root of its host, not under a path like `/keyring` |
-| `SESSION_SECRET` | Required | At least 32 random characters, used to encrypt short-lived cookies. Generate one with `openssl rand -base64 48`. Keyring won't start if it's shorter, still the `replace-me` placeholder, or an unresolved Key Vault reference. See [Rotating secrets](docs/deploy.md#rotating-secrets) |
+| `SESSION_SECRET` | Required | At least 32 random characters with at least 8 distinct characters, used to encrypt short-lived cookies. Generate one with `openssl rand -base64 48`. Keyring won't start if it's shorter, low-entropy, still the `replace-me` placeholder, or an unresolved Key Vault reference. See [Rotating secrets](docs/deploy.md#rotating-secrets) |
 | `KEYRING_MANAGED_IDENTITY_CLIENT_ID` | Unset | The client ID (a GUID) of Keyring's one user-assigned managed identity, used for Keyring's own calls only: the federated credential (step 2, option B), the audit sink, email and shared write claims. Without `ENTRA_CLIENT_SECRET`, it replaces the secret. With it, the secret signs Keyring in to Entra and the identity is only for the others. Needs `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`, which App Service and Container Apps set for you (or `KEYRING_MANAGED_IDENTITY_MODE=imds` on an Azure VM). Keyring won't start if they're missing, or if `IDENTITY_ENDPOINT` isn't a plain `http://` address on `localhost`, `127.0.0.1` or `169.254.0.0/16` |
 | `KEYRING_WRITE_LOCK_ACCOUNT` | Unset | Azure Storage account for shared write claims. Required across overlapping Keyring writers. Grant the managed identity Storage Blob Data Contributor on the private `keyring-write-locks` container. |
 | `KEYRING_MANAGED_IDENTITY_MODE` | `platform` | How Keyring calls the local managed identity token service: `platform` (default, for App Service and Container Apps using `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`) or `imds` (for Azure VMs and VMSS using Azure IMDS at `http://169.254.169.254/metadata/identity/oauth2/token` with `Metadata: true`). Needs `KEYRING_MANAGED_IDENTITY_CLIENT_ID` |
@@ -552,7 +552,7 @@ Each of these is a Keyring control. Key Vault doesn't know about it, and the Azu
 | `KEYRING_AUDIT_DCR_ID` | Unset | The rule's immutable ID, `dcr-` and 32 hexadecimal digits |
 | `KEYRING_AUDIT_STREAM` | `Custom-KeyringAudit_CL` | The rule's stream |
 | `KEYRING_AUDIT_MINIMISE` | `false` | With a sink, omit names, personal IDs and free text from audit records. Disables per-vault Keyring activity. See [audit delivery](docs/deploy.md#audit-sink) and [example rows](docs/audit-samples.json). |
-| `KEYRING_AUDIT_REQUIRED` | `false` | `true` to refuse reveals, private key downloads, copies to another vault, shares, revokes, reveal-limit loosening and permanent deletes while the audit sink has been failing for over a minute. Needs the audit sink |
+| `KEYRING_AUDIT_REQUIRED` | `false` | `true` to refuse reveals, private key downloads, copies to another vault, shares, revokes, reveal-limit loosening and permanent deletes while the audit sink is degraded (immediately if cold-start delivery fails before the first confirmation, or after failing for over a minute). Needs the audit sink |
 | `KEYRING_AUDIT_WORKSPACE_ID` | Unset | The resource ID of the Log Analytics workspace that holds `KeyringAudit_CL`, `/subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.OperationalInsights/workspaces/<name>`. Each vault's audit page then gains a **Keyring activity** view of that table, read as the signed-in person: they need Log Analytics Reader on the workspace. The templates set it from `auditWorkspaceId`. See [Keyring activity](docs/deploy.md#keyring-activity) |
 
 ### Email
@@ -628,8 +628,7 @@ Keyring handles secrets, so the less code we pull in from strangers, the better.
 Install Rust with [rustup](https://rustup.rs). The right toolchain is picked up from `rust-toolchain.toml`. Keyring doesn't read `.env` itself, so load it into your shell first (single-quote values containing spaces or shell characters, such as `KEYRING_PROTECTIVE_MARKING='OFFICIAL: Sensitive'`):
 
 ```sh
-set -a; . ./.env; set +a
-cargo run
+(set -ae; . ./.env; exec cargo run)
 ```
 
 ### With Docker
@@ -659,7 +658,7 @@ The tests run against mock Entra ID, Resource Graph, Key Vault and Log Analytics
 
 ### Which version am I running?
 
-Images built by CI carry the commit in the `org.opencontainers.image.revision` label and the crate version in `org.opencontainers.image.version`. Pass the same build arguments when you build your own (see the top of `Dockerfile`), then check with:
+While signed in, open **About** (`/about`, linked from the top bar and **Status**) to see the package version, image version, source commit, process instance and active protective marking. Images built by CI also carry the commit in the `org.opencontainers.image.revision` label and the crate version in `org.opencontainers.image.version`. Pass the same build arguments when you build your own (see the top of `Dockerfile`), then check with:
 
 ```sh
 docker inspect <image> --format '{{index .Config.Labels "org.opencontainers.image.revision"}}'
@@ -671,8 +670,8 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 | What you see | What to do |
 | --- | --- |
-| `Keyring can't start: missing environment variables` | The variables weren't loaded. With `cargo run`, run `set -a; . ./.env; set +a` in the same shell first |
-| `SESSION_SECRET is not valid` | Use at least 32 random characters, for example `openssl rand -base64 48`. The `replace-me` placeholder is refused |
+| `Keyring can't start: missing environment variables` | The variables weren't loaded. With `cargo run`, run `(set -ae; . ./.env; exec cargo run)` so `.env` loads and fails fast on syntax or quoting errors |
+| `SESSION_SECRET is not valid` | Use at least 32 random characters with at least 8 distinct characters, for example `openssl rand -base64 48`. Placeholders and repeated characters are refused |
 | Entra says the redirect URI doesn't match (AADSTS50011) | Add exactly `APP_BASE_URL` + `/auth/callback` as a **Web** redirect URI. Check `http` vs `https`, the port and any trailing slash |
 | Entra says the client secret is wrong (AADSTS7000215) | Use the secret's **Value**, not its Secret ID, and check it hasn't expired |
 | Entra says the client secret has expired (AADSTS7000222) | Make a new one and update `ENTRA_CLIENT_SECRET`. See [Rotating secrets](docs/deploy.md#rotating-secrets) |
@@ -680,7 +679,7 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 | "Your organisation needs to approve Keyring" | An admin needs to select **Grant admin consent** on the API permissions page |
 | "Microsoft sign-in didn't finish" | Entra stopped the sign-in. Try again; if it keeps happening, check the app registration and redirect URI |
 | "Microsoft sign-in didn't finish" with the code `invalid_scope` | Check step 3: the `access_as_user` scope exists, or `ENTRA_API_SCOPE` matches the scope you made |
-| "Sign-in expired" right after signing in | The sign-in took more than 10 minutes, was started in another tab, or cookies are blocked for the site |
+| "Sign-in expired" right after signing in | The sign-in took more than 10 minutes, was started in another tab, cookies are blocked for the site, or you opened a different host (such as `127.0.0.1`) than `APP_BASE_URL` |
 | Vault list is empty | Ask for Reader on the subscription or resource group. New role assignments can take a few minutes |
 | "You don't have access" when opening secrets | Seeing a vault only needs Reader. Ask for the Key Vault role named on the page |
 | "This vault is blocked from here" | The vault's firewall doesn't allow Keyring's address. Ask an admin to allow Keyring through it, or to set up a private endpoint |

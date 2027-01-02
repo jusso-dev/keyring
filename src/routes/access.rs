@@ -219,6 +219,7 @@ pub(crate) struct PolicyRow {
 pub(crate) struct Unavailable {
     pub message: String,
     pub hint: String,
+    pub status: StatusCode,
 }
 
 /// Everything the Access page or section shows.
@@ -249,11 +250,16 @@ pub(crate) struct Access {
 }
 
 impl Access {
-    fn unavailable(message: impl Into<String>, hint: impl Into<String>) -> Self {
+    fn unavailable(
+        status: StatusCode,
+        message: impl Into<String>,
+        hint: impl Into<String>,
+    ) -> Self {
         Self {
             unavailable: Some(Unavailable {
                 message: message.into(),
                 hint: hint.into(),
+                status,
             }),
             ..Self::default()
         }
@@ -289,6 +295,24 @@ impl Access {
 }
 
 const READER_HINT: &str = "the Reader role on the vault, its resource group or its subscription. Reader lets you see who has access without giving any access to the vault's contents.";
+
+fn arm_status(e: &AzureError) -> StatusCode {
+    match e {
+        AzureError::Status { status: 403, .. } => StatusCode::FORBIDDEN,
+        AzureError::Status { status: 404, .. } => StatusCode::NOT_FOUND,
+        AzureError::Status { status: 429, .. } => StatusCode::SERVICE_UNAVAILABLE,
+        AzureError::Token(
+            crate::azure::TokenError::SignInAgain | crate::azure::TokenError::WantsMore { .. },
+        ) => StatusCode::UNAUTHORIZED,
+        AzureError::Token(
+            crate::azure::TokenError::ConsentNeeded
+            | crate::azure::TokenError::MfaStillNeeded { .. }
+            | crate::azure::TokenError::PolicyNotMet { .. }
+            | crate::azure::TokenError::Refused { .. },
+        ) => StatusCode::FORBIDDEN,
+        _ => StatusCode::BAD_GATEWAY,
+    }
+}
 
 /// Plain words for a failed ARM read. Never Azure's message.
 pub(crate) fn arm_reason(e: &AzureError) -> String {
@@ -502,6 +526,7 @@ async fn assignments(
             access.assignments_unavailable = Some(Unavailable {
                 message: "You can't read the role assignments here, so Keyring can't show who has access. That doesn't mean nobody has it.".into(),
                 hint: READER_HINT.into(),
+                status: StatusCode::FORBIDDEN,
             });
             return;
         }
@@ -513,6 +538,7 @@ async fn assignments(
                     arm_reason(&e)
                 ),
                 hint: String::new(),
+                status: arm_status(&e),
             });
             return;
         }
@@ -703,12 +729,14 @@ async fn read(
         Ok(Some(id)) => id,
         Ok(None) => {
             return Access::unavailable(
+                StatusCode::FORBIDDEN,
                 "Keyring couldn't find this vault in the list of vaults you can see in Azure, so it can't read who has access.",
                 READER_HINT,
             );
         }
         Err(e) => {
             return Access::unavailable(
+                arm_status(&e),
                 format!("Keyring couldn't look up the vault: {}.", arm_reason(&e)),
                 "",
             );
@@ -719,6 +747,7 @@ async fn read(
         Ok(a) => a,
         Err(AzureError::Status { status: 403, .. }) => {
             return Access::unavailable(
+                StatusCode::FORBIDDEN,
                 "You can't read this vault's settings in Azure, so Keyring can't show who has access. That doesn't mean nobody has it.",
                 READER_HINT,
             );
@@ -726,6 +755,7 @@ async fn read(
         Err(e) => {
             tracing::info!(error = %e, "couldn't read the vault's access settings");
             return Access::unavailable(
+                arm_status(&e),
                 format!(
                     "Keyring couldn't read the vault's settings: {}.",
                     arm_reason(&e)
@@ -801,6 +831,7 @@ async fn read_limited(
         Err(_) => Access {
             item: item.map(|(k, _)| k),
             ..Access::unavailable(
+                StatusCode::GATEWAY_TIMEOUT,
                 format!(
                     "Azure didn't answer within {} seconds, so Keyring stopped waiting. Refresh the page to try again.",
                     limit.as_secs()
@@ -946,6 +977,16 @@ pub(super) async fn csv(
     if access.unavailable.is_some()
         || (access.assignments_unavailable.is_some() && access.policies.is_empty())
     {
+        let status = access
+            .unavailable
+            .as_ref()
+            .or(access.assignments_unavailable.as_ref())
+            .map_or(StatusCode::FORBIDDEN, |u| u.status);
+        if status.is_server_error() {
+            crate::audit::end(crate::audit::Outcome::Failed, "");
+        } else if status == StatusCode::FORBIDDEN {
+            crate::audit::end(crate::audit::Outcome::Denied, "");
+        }
         let page = AccessPage {
             csv_url: vault_ctx::vault_path(&vault, "/access.csv"),
             review_url: vault_ctx::vault_path(&vault, "/access/review"),
@@ -953,7 +994,7 @@ pub(super) async fn csv(
             vault,
             access,
         };
-        return Ok((StatusCode::FORBIDDEN, render(&page)).into_response());
+        return Ok((status, render(&page)).into_response());
     }
     Ok(crate::routes::forms::csv_response(
         &format!("keyring-access-{vault}.csv"),

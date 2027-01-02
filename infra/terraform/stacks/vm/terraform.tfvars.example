@@ -18,5 +18,5 @@ session_idle_minutes = 15
 session_max_minutes  = 720
 # emergency_account_oid = "00000000-0000-0000-0000-000000000000"
 
-# With an audit workspace, reduce the HTTPS stream to exclude names and free text.
+# With an audit workspace, omit names and free text from both stdout and KeyringAudit_CL (disables per-vault Keyring activity).
 # audit_minimise = true

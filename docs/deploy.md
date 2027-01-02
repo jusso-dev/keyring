@@ -68,7 +68,7 @@ There is no `latest` tag. If the package is public, Azure Container Apps and App
 ```sh
 az role assignment create --role AcrPull \
   --assignee-object-id <identityPrincipalId output> --assignee-principal-type ServicePrincipal \
-  --scope $(az acr show -n <registry name> --query id -o tsv)
+  --scope "$(az acr show -n <registry name> --query id -o tsv)"
 ```
 
 ## 2. Register the app in Entra ID
@@ -252,7 +252,7 @@ Give yourself Key Vault Secrets Officer on the new config vault:
 
 ```sh
 az role assignment create --role "Key Vault Secrets Officer" --assignee <your sign-in name> \
-  --scope $(az keyvault show -n <configVaultName> --query id -o tsv)
+  --scope "$(az keyvault show -n <configVaultName> --query id -o tsv)"
 ```
 
 Role assignments can take a few minutes. Then set the two secrets:
@@ -806,9 +806,9 @@ Keyring allows up to 10 seconds to flush each queue during graceful shutdown. Un
 
 ## Updating
 
-Build and push a new image, change `image` to its digest, and run the same `az deployment group create`. An Azure VM is replaced instead: see [infra/vm/README.md](../infra/vm/README.md#changing-a-setting-or-the-image). Sessions are in memory, so people are signed out on each restart. To check what's running, read the image's `org.opencontainers.image.revision` label (see the README, "Which version am I running?").
+Build and push a new image, change `image` to its digest, and run the same `az deployment group create`. An Azure VM is replaced instead: see [infra/vm/README.md](../infra/vm/README.md#changing-a-setting-or-the-image). Sessions are in memory, so people are signed out on each restart. To check what's running, open **About** (`/about`) while signed in or read the image's `org.opencontainers.image.revision` label (see the README, "Which version am I running?").
 
-**Rolling back.** Redeploy the previous pinned image digest (`<registry>/keyring@sha256:<previous>`) with the matching template parameters, or swap back to the previous VM image version. See [SOP 12 (Upgrade and roll back Keyring)](admin/admin-sops.md#12-upgrade-and-roll-back-keyring) for the full rollback and post-upgrade verification steps, and [SOP 17 (Back up and restore)](admin/admin-sops.md#17-back-up-and-restore-keyring-and-user-vaults) for backup and recovery.
+**Rolling back.** Redeploy the previous pinned image digest (`<registry>/keyring@sha256:<previous>`) while keeping the current security and audit-retention templates, or swap back to a compatible previous VM image version. See [SOP 12 (Upgrade and roll back Keyring)](admin/admin-sops.md#12-upgrade-and-roll-back-keyring) for the full rollback and post-upgrade verification steps, and [SOP 17 (Back up and restore)](admin/admin-sops.md#17-back-up-and-restore-keyring-and-user-vaults) for backup and recovery.
 
 ## Scale and limits
 
@@ -829,7 +829,7 @@ Measured locally against a 150-vault, 20,250-item mock estate (with 3 refusing v
 
 ## Removing
 
-Follow [SOP 13](admin/admin-sops.md#13-remove-keyring). Keep the resource group if it contains a retained audit workspace or other shared resources. Preserve evidence before removing individual resources. The config vault has purge protection, so its name stays reserved for 90 days.
+Follow [SOP 13](admin/admin-sops.md#13-remove-keyring). Keep the resource group if it contains a retained audit workspace or other shared resources. Preserve evidence before removing individual resources. If deployed with Terraform and the audit sink is enabled, detach `KeyringAudit_CL` from Terraform state first (`terraform state rm 'module.audit_sink[0].azapi_resource.audit_table[0]'`) before running `terraform destroy` so the audit table is not deleted. The config vault has purge protection, so its name stays reserved for 90 days.
 
 ## Concurrent writes
 

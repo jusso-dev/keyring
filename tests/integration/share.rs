@@ -2350,3 +2350,32 @@ async fn the_picker_keeps_valid_rows_beside_an_invalid_one() {
             .contains("could not be read")
     );
 }
+
+#[tokio::test]
+async fn my_shares_hides_pim_warning_when_tenant_has_no_pim_licence() {
+    let World { w, .. } = world().await;
+    {
+        let mut authz = w.arm.state.authz.lock().unwrap();
+        authz.pim.active_fails = Some((400, "AadPremiumLicenseRequired"));
+        authz.pim.pending_fails = Some((400, "AadPremiumLicenseRequired"));
+    }
+    let (status, html) = w.page("/v/kv-test/my-access/shares").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !html.contains("notice-warn"),
+        "non-P2 tenant should not see a permanent PIM warning: {html}"
+    );
+    assert!(
+        !html.contains("Shares you made through PIM aren't listed"),
+        "{html}"
+    );
+
+    // A transient PIM error (e.g. 429) must still warn the user.
+    w.arm.state.authz.lock().unwrap().pim.pending_fails = Some((429, "TooManyRequests"));
+    let (status, html) = w.page("/v/kv-test/my-access/shares").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains("Shares you made through PIM aren&#39;t listed"),
+        "{html}"
+    );
+}

@@ -59,7 +59,21 @@ session_secret="$(fetch_secret "session-secret")"
 printf 'SESSION_SECRET=%s\n' "$session_secret" > "$tmp_file"
 unset session_secret
 
-if [[ ! "${KEYRING_USE_FEDERATED_CREDENTIAL:-false}" =~ ^[Tt][Rr][Uu][Ee]$ ]]; then
+federated_val="$(printf '%s' "${KEYRING_USE_FEDERATED_CREDENTIAL:-false}" | tr '[:upper:]' '[:lower:]')"
+case "$federated_val" in
+  true|yes|1)
+    use_federated=1
+    ;;
+  false|no|0|"")
+    use_federated=0
+    ;;
+  *)
+    echo "fetch-config-secrets: KEYRING_USE_FEDERATED_CREDENTIAL must be true or false" >&2
+    exit 1
+    ;;
+esac
+
+if [[ "$use_federated" -eq 0 ]]; then
   client_secret="$(fetch_secret "entra-client-secret")"
   printf 'ENTRA_CLIENT_SECRET=%s\n' "$client_secret" >> "$tmp_file"
   unset client_secret

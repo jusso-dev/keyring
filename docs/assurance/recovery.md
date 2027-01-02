@@ -94,7 +94,7 @@ With `auditMinimise` enabled, both stdout and Log Analytics omit the actor's obj
 
 Use the controlled operation, protected version record and vault diagnostics to identify the change. The event ID proves delivery of that event only. If the match remains uncertain, leave the check open. If the sink is deliberately off, verify the approved alternative log destination. Verify mail independently when enabled. Resume traffic only after the owner accepts the evidence.
 
-For planned changes, drain imports, uploads, writes, notices and audit delivery. Use graceful shutdown and preserve the old image and settings through acceptance. If interrupted, fence both revisions, check which served requests and reconcile writes before restoring the last accepted pair. Check external schema compatibility. Rolling back an image does not undo vault changes. See [upgrade and rollback](../admin/admin-sops.md#12-upgrade-and-roll-back-keyring).
+For planned changes, drain imports, uploads, writes, notices and audit delivery. Use graceful shutdown and preserve the old image and settings through acceptance. If interrupted, fence both revisions, check which served requests and reconcile writes before restoring the last accepted image (keeping current network-restriction and audit-retention templates). Check external schema compatibility. When rebuilding a Terraform stack against an existing `KeyringAudit_CL` table, set `create_audit_table = false`, and before running `terraform destroy` on a retired stack detach the table with `terraform state rm 'module.audit_sink[0].azapi_resource.audit_table[0]'`. Rolling back an image does not undo vault changes. See [upgrade and rollback](../admin/admin-sops.md#12-upgrade-and-roll-back-keyring).
 
 ### Check the counters
 
@@ -106,7 +106,7 @@ curl -sS -w '\nHTTP %{http_code}\n' "$BASE/healthz/audit"
 curl -sS -w '\nHTTP %{http_code}\n' "$BASE/healthz/notify"
 ```
 
-Read the printed HTTP status even when curl exits zero. Expect `ok` and HTTP 200 from the first check. It tests liveness alone. For enabled integrations expect HTTP 200, `status=ok`, a queue that drains and no new losses. HTTP 503 with `status=degraded` means the integration is degraded. Keep its counters, investigate and retest before resuming traffic. Accept HTTP 200 with `status=off` only if deliberately disabled. Stop on transport errors, missing results, rising failure counts or unexpected status. A successful probe can precede detection of an outage.
+Read the printed HTTP status even when curl exits zero. Expect `ok` and HTTP 200 from the first check. It tests liveness alone. For an enabled audit sink expect HTTP 200, `status=ok`, `sent > 0`, `last_confirmed` populated (not `unknown`), a queue that drains (`in_flight=0`), and no new losses. On cold start, Keyring flushes `settings.applied` immediately; if delivery fails before the first confirmation, `/healthz/audit` returns HTTP 503 (`status=degraded`) and `KEYRING_AUDIT_REQUIRED=true` fails closed immediately. HTTP 503 with `status=degraded` means the integration is degraded. Keep its counters, investigate and retest before resuming traffic. Accept HTTP 200 with `status=off` only if deliberately disabled. Stop on transport errors, missing results, rising failure counts or unexpected status. A successful probe can precede detection of a later outage.
 
 ### Reconcile before retrying
 

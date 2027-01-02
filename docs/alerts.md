@@ -262,7 +262,7 @@ The vault must send its `AuditEvent` logs to a Log Analytics workspace (the same
 
 ```sh
 az monitor diagnostic-settings list \
-  --resource $(az keyvault show -n <vault> --query id -o tsv) \
+  --resource "$(az keyvault show -n <vault> --query id -o tsv)" \
   --query "[].{workspace:workspaceId, destinationType:logAnalyticsDestinationType}" -o table
 ```
 

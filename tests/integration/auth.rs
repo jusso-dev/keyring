@@ -1669,7 +1669,14 @@ async fn session_lock_revokes_before_reauthentication() {
             .iter()
             .any(|c| c.starts_with("keyring_login=;"))
     );
-    for cookie in [session, cookie_pair(&marker)] {
+    let locked_cookie = cookie_pair(&marker);
+    let locked_home = h.get("/", std::slice::from_ref(&locked_cookie)).await;
+    assert_eq!(locked_home.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&locked_home),
+        "/auth/sign-in?return_to=%2F&reason=locked"
+    );
+    for cookie in [session, locked_cookie] {
         let cookies = std::slice::from_ref(&cookie);
         assert_eq!(
             h.get("/auth/keepalive", cookies).await.status(),
@@ -2128,6 +2135,13 @@ async fn emergency_account_sign_in_emits_audit_event_banner_status_and_health_em
         ),
         "{status_after}"
     );
+    assert_eq!(
+        status_after
+            .matches("<strong>Needs action.</strong>")
+            .count(),
+        1,
+        "emergency notice must not appear twice on /status: {status_after}"
+    );
 
     // Wait for health email and flush audit sink.
     let start = std::time::Instant::now();
@@ -2159,4 +2173,87 @@ async fn emergency_account_sign_in_emits_audit_event_banner_status_and_health_em
     assert_eq!(emergency_rows[0]["Outcome"], "success");
     assert_eq!(emergency_rows[0]["AuditTarget"], "/auth/callback");
     assert!(ingest.state.violations().is_empty());
+}
+
+#[tokio::test]
+async fn status_shows_email_notification_health_when_degraded() {
+    use support::acs;
+
+    let mock_acs = acs::start().await;
+    let identity = support::start_identity().await;
+    let w = support::world_configured(
+        vec![
+            (
+                "KEYRING_MANAGED_IDENTITY_CLIENT_ID",
+                support::IDENTITY_CLIENT_ID.to_owned(),
+            ),
+            ("IDENTITY_ENDPOINT", identity.endpoint()),
+            ("IDENTITY_HEADER", support::IDENTITY_HEADER.to_owned()),
+            (
+                "KEYRING_NOTIFY_ACS_ENDPOINT",
+                "https://keyring-mail.australia.communication.azure.com".to_owned(),
+            ),
+            (
+                "KEYRING_NOTIFY_SENDER",
+                "DoNotReply@mail.example.com".to_owned(),
+            ),
+            ("KEYRING_NOTIFY_TYPES", "watched-reads".to_owned()),
+            ("KEYRING_NOTIFY_ADMINS", "secops@example.com".to_owned()),
+            ("KEYRING_TEST_NOTIFY_ACS_URL", mock_acs.url()),
+        ],
+        |c| {
+            let t = &mut c.notify.as_mut().unwrap().tuning;
+            t.backoff_first = std::time::Duration::from_millis(20);
+            t.backoff_max = std::time::Duration::from_millis(40);
+            t.degraded_after = std::time::Duration::from_millis(80);
+            t.poll_wait_default = std::time::Duration::from_millis(20);
+        },
+    )
+    .await;
+
+    let (status, html_ok) = w.page("/status").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html_ok.contains("Email notifications"), "{html_ok}");
+    assert!(
+        !html_ok.contains("<strong>Needs action.</strong>"),
+        "{html_ok}"
+    );
+
+    mock_acs
+        .state
+        .script
+        .lock()
+        .unwrap()
+        .extend(std::iter::repeat_n(acs::Answer::Status(500, None), 30));
+    w.kv.state.put_with("watched-secret", "val", |v| {
+        v.tags.insert("notify".into(), "owner@example.com".into());
+    });
+    assert_eq!(
+        w.post("/v/kv-test/secrets/watched-secret/reveal", &[])
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    let notifier = w.state.notifier.as_ref().unwrap();
+    let start = std::time::Instant::now();
+    while !notifier.health().degraded {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "timed out waiting for notifier to degrade"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    let (status, html_deg) = w.page("/status").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html_deg.contains("Email notifications"), "{html_deg}");
+    assert!(
+        html_deg.contains("<strong>Needs action.</strong>"),
+        "degraded email delivery must warn on /status: {html_deg}"
+    );
+    assert!(html_deg.contains("/healthz/notify"), "{html_deg}");
+
+    mock_acs.state.script.lock().unwrap().clear();
+    notifier.shutdown().await;
 }

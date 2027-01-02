@@ -494,7 +494,6 @@ pub(super) struct RefusalRow {
     pub no_caller: bool,
     pub who: String,
     pub count: String,
-    pub last: String,
     /// `last` for the cell: short to show, ISO in `<time>`.
     pub last_when: crate::dates::LogTime,
     pub operations: String,
@@ -557,15 +556,6 @@ fn refusal_rows(list: &[Refusal], names: &HashMap<String, String>, when: &str) -
                     .count
                     .map_or_else(|| "Not known".into(), |n| n.to_string()),
                 last_when: crate::dates::log_time(&r.last),
-                last: r
-                    .last
-                    .replace('T', " ")
-                    .trim_end_matches('Z')
-                    .split('.')
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned()
-                    + " UTC",
                 operations: crate::azure::used_by::first_of(
                     &r.operations,
                     audit_across::MAX_OPERATIONS,
@@ -807,10 +797,10 @@ fn to_csv(loaded: &Loaded, q: &ReportQuery) -> String {
                 "Vault,Time (UTC),Who,Action,Operation,Item,Outcome,Result,Client IP\r\n",
                 events.len() * 140,
             );
-            for r in rows(events, &loaded.names, "") {
+            for (raw, r) in events.iter().zip(rows(events, &loaded.names, "")) {
                 let e = &r.event;
                 w.field(&r.vault);
-                w.field(&e.time);
+                w.field(&raw.event.time);
                 w.field(&e.who);
                 w.field(&e.what);
                 w.field(&e.operation);
@@ -827,11 +817,11 @@ fn to_csv(loaded: &Loaded, q: &ReportQuery) -> String {
                 "Vault,Who,Refused,Last refused (UTC),Operations\r\n",
                 list.len() * 100,
             );
-            for r in refusal_rows(list, &loaded.names, "") {
+            for (raw, r) in list.iter().zip(refusal_rows(list, &loaded.names, "")) {
                 w.field(&r.vault);
                 w.field(&r.who);
                 w.raw(&r.count);
-                w.field(&r.last);
+                w.field(&raw.last);
                 w.field(&r.operations);
                 w.end_row();
             }

@@ -375,7 +375,7 @@ variable "audit_total_retention_in_days" {
 variable "audit_minimise" {
   type        = bool
   default     = false
-  description = "Omit personal identifiers, names and free text from the HTTPS audit stream."
+  description = "Omit personal identifiers, names and free text from both stdout and KeyringAudit_CL audit records (disables per-vault Keyring activity)."
 }
 
 variable "audit_required" {

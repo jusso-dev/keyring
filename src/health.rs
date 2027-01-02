@@ -388,9 +388,13 @@ fn defender(d: &VaultDefender) -> Finding {
         && c.total() > 0
     {
         let n = c.total();
-        let missing = match &d.plan {
-            PlanState::Unknown(why) => format!(", plan unknown ({})", lower_first(why)),
-            _ => String::new(),
+        let (missing, partial) = match &d.plan {
+            PlanState::Unknown(why) => (format!(", plan unknown ({})", lower_first(why)), true),
+            PlanState::Off => (
+                format!(", and Defender for Key Vault is off: {FIX_PLAN}"),
+                false,
+            ),
+            PlanState::On => (String::new(), false),
         };
         return Finding::warn(
             Kind::Defender,
@@ -399,7 +403,8 @@ fn defender(d: &VaultDefender) -> Finding {
                 if n == 1 { "" } else { "s" },
                 c.breakdown(),
             ),
-        ).with_partial_read(!missing.is_empty());
+        )
+        .with_partial_read(partial);
     }
     match (&d.plan, &d.open) {
         (PlanState::Off, Err(why)) => Finding::warn(
@@ -1252,6 +1257,30 @@ mod tests {
         let f = d(PlanState::Off, Err("Alerts unavailable".into()));
         assert_eq!(f.status, Status::Warn);
         assert!(f.partial_warning && f.detail.contains("alerts unavailable"));
+    }
+
+    #[test]
+    fn defender_warns_about_both_open_alerts_and_plan_off() {
+        let mut counts = SeverityCounts::default();
+        counts.add(crate::defender::Severity::High);
+        let f = defender(&VaultDefender {
+            plan: PlanState::Off,
+            open: Ok(counts),
+        });
+        assert_eq!(f.status, Status::Warn);
+        assert!(!f.partial_warning, "both reads succeeded: {}", f.detail);
+        assert!(
+            f.detail.contains("1 open alert"),
+            "must mention open alerts: {}",
+            f.detail
+        );
+        assert!(
+            f.detail.contains("Defender for Key Vault is off"),
+            "must mention plan is off: {}",
+            f.detail
+        );
+        assert!(!f.detail.contains('\u{2014}'), "{}", f.detail);
+        assert!(!f.detail.contains(". "), "one sentence: {}", f.detail);
     }
 
     #[test]

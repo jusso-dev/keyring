@@ -204,10 +204,10 @@ param auditRetentionInDays int = 365
 @maxValue(4383)
 param auditTotalRetentionInDays int = auditRetentionInDays
 
-@description('Refuse to show, copy or share a secret or download a private key while the audit sink is degraded. Needs auditWorkspaceId.')
+@description('Refuse reveals, private key downloads, copies, shares, revokes, reveal-limit loosening and permanent deletes while the audit sink is degraded. Needs auditWorkspaceId.')
 param auditRequired bool = false
 
-@description('Omit personal identifiers, names and free text from the HTTPS audit stream. Needs auditWorkspaceId.')
+@description('Omit personal identifiers, names and free text from both stdout and KeyringAudit_CL audit records (disables per-vault Keyring activity). Needs auditWorkspaceId.')
 param auditMinimise bool = false
 
 @description('ACS email domain: AzureManaged, a custom domain, or empty to disable email.')

@@ -160,3 +160,29 @@ fn a_secret_systemd_cant_hold_stops_it_without_being_shown() {
         assert!(!out.status.success(), "{uri}");
     }
 }
+
+#[test]
+fn federated_credential_flag_accepts_common_booleans_and_rejects_invalid() {
+    let vm = Vm::new("bools");
+    for (val, want_count) in [
+        ("1", 1),
+        ("yes", 1),
+        ("TRUE", 1),
+        ("0", 2),
+        ("no", 2),
+        ("FALSE", 2),
+    ] {
+        let out = vm.run("plain0123", &[("KEYRING_USE_FEDERATED_CREDENTIAL", val)]);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{val}: {said}");
+        let file = vm.file("secrets.env").unwrap();
+        assert_eq!(file.lines().count(), want_count, "{val}: {file}");
+    }
+    let out = vm.run(
+        "plain0123",
+        &[("KEYRING_USE_FEDERATED_CREDENTIAL", "maybe")],
+    );
+    assert!(!out.status.success(), "invalid boolean must fail");
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(said.contains("KEYRING_USE_FEDERATED_CREDENTIAL"), "{said}");
+}

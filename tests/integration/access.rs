@@ -926,3 +926,15 @@ async fn empty_active_roles_do_not_rule_out_unread_eligible_roles() {
     let csv = support::body_text(w.get("/v/kv-test/access.csv").await).await;
     assert!(csv.contains("PARTLY READ,,Eligible (PIM)"));
 }
+
+#[tokio::test]
+async fn access_csv_returns_502_not_403_on_arm_500() {
+    use support::fault::{Broken, Fault};
+    let w = world(true).await;
+    *w.arm.state.fault.lock().unwrap() = Some(Fault::at(
+        "/providers/Microsoft.Authorization/roleAssignments",
+        Broken::Status(500),
+    ));
+    let res = w.get("/v/kv-test/access.csv").await;
+    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+}

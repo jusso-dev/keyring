@@ -951,6 +951,8 @@ pub(crate) struct PimMock {
     pub active_fails: Option<(u16, &'static str)>,
     /// Answer this status to the request list (`asRequestor()`).
     pub pending_status: Option<u16>,
+    /// Answer the request list (`asRequestor()`) with this status and code.
+    pub pending_fails: Option<(u16, &'static str)>,
     /// Return this as every eligibility's `roleDefinitionId`, in place of
     /// a well-formed one.
     pub eligible_role_id: Option<String>,
@@ -1283,6 +1285,9 @@ async fn pim_answer(
     }
     if path.ends_with(REQUESTS) {
         assert!(query.contains("asRequestor()"), "{query}");
+        if let Some((status, code)) = m.pim.pending_fails {
+            return Some(err(status, code));
+        }
         if let Some(status) = m.pim.pending_status {
             return Some(err(status, "AuthorizationFailed"));
         }

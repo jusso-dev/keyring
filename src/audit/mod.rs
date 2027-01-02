@@ -472,6 +472,9 @@ pub fn settings_applied(state: &AppState) {
         c.emergency_account_oid.is_some(),
     ));
     record(event, state.audit_sink.as_deref());
+    if let Some(sink) = &state.audit_sink {
+        sink.flush_now();
+    }
 }
 
 /// The Keyring build, written on every event.
@@ -576,7 +579,7 @@ fn record_with(
         event_sequence = ev.sequence,
         actor_kind = ev.actor_kind(),
         correlation_id = tracing::field::display(ev.correlation_id()),
-        audit_target = tracing::field::display(ev.target()),
+        audit_target = ev.target(),
         action = tracing::field::display(ev.action.as_str()),
         outcome = tracing::field::display(ev.outcome.as_str()),
         reason_code = opt(&ev.reason_code),

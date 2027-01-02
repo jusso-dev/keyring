@@ -394,9 +394,11 @@ async fn a_refused_identity_degrades_the_sink_until_it_recovers() {
     // The role was taken away: the endpoint refuses the identity.
     *r.ingest.state.always.lock().unwrap() = Some(403);
     r.sink.enqueue(&event(0));
-    until("degraded", || r.sink.degraded()).await;
     // A fresh token is asked for after each refusal.
-    assert!(r.identity.state.resources.lock().unwrap().len() >= 2);
+    until("degraded after retry", || {
+        r.sink.degraded() && r.identity.state.resources.lock().unwrap().len() >= 2
+    })
+    .await;
     *r.ingest.state.always.lock().unwrap() = None;
     until("recovered", || !r.sink.degraded()).await;
     assert_eq!(r.ingest.state.rows().len(), 1);
@@ -1672,4 +1674,58 @@ async fn settings_applied_includes_protective_marking_and_emergency_account() {
     let target2 = applied2["AuditTarget"].as_str().unwrap();
     assert!(target2.contains("protective_marking=off"), "{target2}");
     assert!(target2.contains("emergency_account=false"), "{target2}");
+}
+
+/// On a cold start with `KEYRING_AUDIT_REQUIRED=true` and default 5s flush /
+/// 60s degradation timings, a broken DCR (`403`) must fail closed immediately
+/// rather than allowing sensitive reads during a 65-second window.
+#[tokio::test]
+async fn audit_required_fails_closed_immediately_on_cold_start_403() {
+    let ingest = ingestion::start().await;
+    *ingest.state.always.lock().unwrap() = Some(403);
+    let identity = support::start_identity().await;
+    let mut settings = sink_settings(&ingest, &identity);
+    settings.push(("KEYRING_AUDIT_REQUIRED", "true".into()));
+    let w = support::world_configured(settings, |c| {
+        c.audit_sink.as_mut().unwrap().tuning = Tuning {
+            flush_every: Duration::from_secs(5),
+            degraded_after: Duration::from_secs(60),
+            backoff_first: Duration::from_millis(50),
+            backoff_max: Duration::from_millis(100),
+            ..Tuning::default()
+        };
+    })
+    .await;
+    w.kv.state.put("db-password", "cold-start-secret");
+
+    let started = Instant::now();
+    keyring::audit::settings_applied(&w.state);
+    let sink = w.state.audit_sink.as_ref().unwrap();
+    until("degraded on cold start", || sink.degraded()).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "cold-start failure took {:?} to degrade",
+        started.elapsed()
+    );
+
+    let (h_status, h_body) = health(&w).await;
+    assert_eq!(h_status, StatusCode::SERVICE_UNAVAILABLE, "{h_body}");
+    assert!(h_body.starts_with("status=degraded\n"), "{h_body}");
+
+    let res = w.post("/v/kv-test/secrets/db-password/reveal", &[]).await;
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let html = support::body_text(res).await;
+    assert!(html.contains("Auditing is unavailable"), "{html}");
+    assert!(!html.contains("cold-start-secret"), "{html}");
+    assert!(w.kv.state.value_reads().is_empty());
+
+    // Once the DCR role is fixed, the startup event confirms and reveals work.
+    *ingest.state.always.lock().unwrap() = None;
+    until("recovered", || !sink.degraded() && sink.health().sent >= 1).await;
+    let (h_status, h_body) = health(&w).await;
+    assert_eq!(h_status, StatusCode::OK, "{h_body}");
+    assert!(h_body.starts_with("status=ok\n"), "{h_body}");
+    let ok = w.post("/v/kv-test/secrets/db-password/reveal", &[]).await;
+    assert_eq!(ok.status(), StatusCode::OK);
+    sink.shutdown().await;
 }

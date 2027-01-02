@@ -195,10 +195,10 @@ param auditRetentionInDays int = 365
 @maxValue(4383)
 param auditTotalRetentionInDays int = auditRetentionInDays
 
-@description('Refuse to show, copy or share a secret or download a private key while the audit sink has been failing for over a minute. Needs auditWorkspaceId.')
+@description('Refuse reveals, private key downloads, copies, shares, revokes, reveal-limit loosening and permanent deletes while the audit sink is degraded. Needs auditWorkspaceId.')
 param auditRequired bool = false
 
-@description('Omit personal identifiers, names and free text from the HTTPS audit stream. Needs auditWorkspaceId.')
+@description('Omit personal identifiers, names and free text from both stdout and KeyringAudit_CL audit records (disables per-vault Keyring activity). Needs auditWorkspaceId.')
 param auditMinimise bool = false
 
 @description('Email for Keyring\'s notifications through Azure Communication Services: AzureManaged for an Azure-managed domain, or your own domain name (such as mail.example.com, whose SPF, DKIM and DMARC records you add yourself). Leave empty for no email. Makes the ACS resources in this resource group and gives Keyring\'s managed identity a two-action custom role on the one Communication Services resource. See docs/deploy.md, "Email".')

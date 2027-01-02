@@ -28,14 +28,14 @@ cp terraform.tfvars.example terraform.tfvars
 # Edit terraform.tfvars (never committed; .gitignore skips *.tfvars).
 # Its allowed_ip_ranges is only an example: with it as it is, nobody can reach Keyring.
 
-export ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
 terraform init
 # First pass: create the config vault and managed identity
 terraform apply -var="config_only=true"
 
 # Let yourself set its secrets: the vault uses Azure RBAC. Then wait a few minutes.
 az role assignment create --role "Key Vault Secrets Officer" --assignee <your sign-in name> \
-  --scope $(az keyvault show -n <config_vault_name> --query id -o tsv)
+  --scope "$(az keyvault show -n <config_vault_name> --query id -o tsv)"
 
 # Set session-secret in the config vault (and add the federated credential in Entra).
 # With config_vault_private_endpoint_subnet_id set, do it from inside that network.
@@ -44,6 +44,8 @@ az keyvault secret set --vault-name <config_vault_name> --name session-secret --
 # Second pass: deploy the Container App
 terraform apply
 ```
+
+For **App Service** (`stacks/app-service`), after setting `session-secret` in the config vault, refresh App Service's Key Vault references (`az rest --method post --url "https://management.azure.com/subscriptions/<subId>/resourceGroups/<rg>/providers/Microsoft.Web/sites/<app>/config/configreferences/appsettings/refresh?api-version=2022-03-01"`) and restart the app instead of waiting up to 24 hours (see [deploy.md step 4](../../docs/deploy.md#4-set-the-secrets)).
 
 Two defaults differ from the Bicep templates for App Service and Container Apps: `use_federated_credential` is `true`, so there is no client secret unless you turn it off, and `log_format` is `json`.
 
