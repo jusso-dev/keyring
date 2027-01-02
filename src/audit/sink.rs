@@ -14,10 +14,17 @@
 //!   once a batch is full, and keeps each call under the API's 1 MB limit.
 //!   Bodies are gzipped.
 //! - **Failure.** 429 and 5xx are retried with backoff, honouring
-//!   `Retry-After`. A 401 or 403 drops the cached token and is retried. A
-//!   batch any other 4xx refuses (or a redirect) is dropped and counted.
-//!   The sink is degraded once retries have gone on for
-//!   [`Tuning::degraded_after`] with no success. The queue is
+//!   `Retry-After`. A 401 or 403 drops the cached token and is retried. When
+//!   any other 4xx (such as 400, 404 or 413) or a redirect refuses a batch,
+//!   the whole batch is put back on the queue: Keyring probes with the first
+//!   row, then sends the rest while halving any sub-batch refused again. A
+//!   single row is dropped and counted only if it is refused alone while the
+//!   endpoint accepts another row (the next queued row, or a fresh harmless
+//!   probe row on an idle site). `failing` stays set until the refused batch
+//!   is settled. Dropping a reserved or sensitive record increments
+//!   `dropped_protected`, logs at `error` and triggers an immediate health
+//!   email. The sink is degraded once failures have gone on for
+//!   [`Tuning::degraded_after`] with no settlement. The queue is
 //!   bounded. Reserved rows survive queue pressure; ordinary rows may be evicted. Every event has already
 //!   gone to standard output, so the platform's console log still has it.
 //! - **Shutdown.** [`AuditSink::shutdown`] sends what is queued, for up to
@@ -242,12 +249,37 @@ fn encode(ev: &AuditEvent, writer: &str, minimise: bool) -> Vec<u8> {
     .unwrap_or_default()
 }
 
+/// Consecutive single-row refusals before sending an endpoint check (next real
+/// row if queued, or a fresh harmless probe row on an idle site) to tell a
+/// poison row apart from a broken collection rule.
+const SINGLE_ROW_RETRIES: u32 = 2;
+
+/// High-value audit actions whose loss from the sink raises an immediate alarm
+/// (`dropped_protected` counter, `ERROR` log line, and priority health email)
+/// even when `KEYRING_AUDIT_REQUIRED` is off.
+fn is_sensitive_action(action: super::Action) -> bool {
+    use super::Action;
+    matches!(
+        action,
+        Action::SecretReveal
+            | Action::CertificateDownloadPrivateKey
+            | Action::SecretCopyRead
+            | Action::SecretCopyWrite
+            | Action::ShareGrant
+            | Action::ShareRevoke
+            | Action::SecretPurge
+            | Action::CertificatePurge
+            | Action::KeyPurge
+    )
+}
+
 /// Counts since start, for `/healthz/audit`.
 #[derive(Debug, Default)]
 struct Counts {
     sent: AtomicU64,
     dropped_queue_full: AtomicU64,
     dropped_rejected: AtomicU64,
+    dropped_protected: AtomicU64,
     dropped_at_shutdown: AtomicU64,
     failed_attempts: AtomicU64,
 }
@@ -262,15 +294,43 @@ pub struct Health {
     pub sent: u64,
     pub dropped_queue_full: u64,
     pub dropped_rejected: u64,
+    pub dropped_protected: u64,
     pub dropped_at_shutdown: u64,
     pub failed_attempts: u64,
+}
+
+struct QueuedRow {
+    /// Committed via [`Reservation::commit`]; never evicted by queue pressure.
+    reserved: bool,
+    /// High-value record (reserved or sensitive action); dropping it raises an
+    /// immediate alarm.
+    alarm_on_drop: bool,
+    bytes: Vec<u8>,
+}
+
+/// State while settling a refused batch without throwing away good rows.
+#[derive(Debug, Clone, Copy)]
+struct RejectionRecovery {
+    /// Rows at the front of `Queue::rows` belonging to the refused batch that
+    /// must be accepted (or isolated & dropped alone) before `failing` clears.
+    unsettled: usize,
+    /// Maximum batch size for the next recovery send (`1` for the initial probe
+    /// after a refusal, then `halved_size`, halving again on any multi-row
+    /// refusal).
+    send_limit: usize,
+    /// Halved batch size to try once a single-row probe succeeds.
+    halved_size: usize,
+    /// Consecutive refusals of the current front row when sent alone.
+    single_refusals: u32,
+    /// True once `rows[1]` was already tried as an endpoint check and also
+    /// refused, so the next check uses a fresh harmless probe row.
+    tried_second: bool,
 }
 
 /// The running sink. Shared by the app state and the session store.
 #[derive(Default)]
 struct Queue {
-    // Protected events keep their slot until the sender takes them.
-    rows: VecDeque<(bool, Vec<u8>)>,
+    rows: VecDeque<QueuedRow>,
     reservations: usize,
     in_flight: usize,
     last_confirmed: Option<SystemTime>,
@@ -280,10 +340,8 @@ struct Queue {
     /// (confirmed by 204 or recorded as a failure). Keeps `reserve()`,
     /// `degraded()` and `/healthz/audit` in lockstep with no lock-gap race.
     probe_pending: bool,
-    /// True when `rows.front()` is the single kept row from a rejected batch
-    /// (`400`/`404`/etc.), sent alone on backoff until a 204 confirms or a
-    /// second refusal occurs with newer rows waiting behind it.
-    rejected_probe: bool,
+    /// Active recovery state while settling a refused batch.
+    recovery: Option<RejectionRecovery>,
     /// The sender has ended.
     closed: bool,
 }
@@ -296,15 +354,21 @@ pub(crate) struct Reservation {
 impl Reservation {
     pub(crate) fn commit(mut self, ev: &AuditEvent) {
         let sink = self.sink.take().expect("uncommitted audit reservation");
-        let row = encode(ev, sink.identity.client_id(), sink.minimise);
+        let bytes = encode(ev, sink.identity.client_id(), sink.minimise);
+        let row = QueuedRow {
+            reserved: true,
+            alarm_on_drop: true,
+            bytes,
+        };
         let mut q = lock(&sink.queue);
         q.reservations -= 1;
         // As in [`AuditSink::enqueue`]: nobody will send it now.
         if q.closed {
             sink.count_shutdown_drop(1);
+            sink.note_protected_drops(1, "shutdown");
             return;
         }
-        q.rows.push_back((true, row));
+        q.rows.push_back(row);
         if q.rows.len() >= sink.tuning.batch_max {
             sink.wake.notify_one();
         }
@@ -361,7 +425,26 @@ enum Sent {
 /// How [`AuditSink::deliver`] finished one batch.
 enum Delivery {
     Ok,
+    /// A multi-row batch was refused and halved; try the smaller batch immediately.
+    Halved,
+    /// A single row was refused `SINGLE_ROW_RETRIES` times; run an endpoint
+    /// check immediately to separate a poison row from a broken rule.
+    ProbeEndpoint,
+    /// Refused and backed off before retrying.
     Rejected,
+}
+
+/// What kind of batch [`AuditSink::next_batch`] popped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BatchKind {
+    Normal,
+    Recovery,
+    /// Probing endpoint health while `Queue::rows[0]` is suspected poison:
+    /// sends `rows[1]` (if queued, `synthetic = false`) or a fresh harmless
+    /// probe row (`synthetic = true`).
+    EndpointCheck {
+        synthetic: bool,
+    },
 }
 
 impl AuditSink {
@@ -443,13 +526,17 @@ impl AuditSink {
     /// is dropped and counted itself, so a flood of anonymous requests while
     /// Log Analytics is slow can't push out people's reveals and changes.
     pub fn enqueue(&self, ev: &AuditEvent) {
-        let row = encode(ev, self.identity.client_id(), self.minimise);
+        let bytes = encode(ev, self.identity.client_id(), self.minimise);
         let anonymous = ev.session_ref.is_none();
+        let alarm_on_drop = is_sensitive_action(ev.action);
         let len = {
             let mut q = lock(&self.queue);
             // The sender has ended, so this one is only on standard output.
             if q.closed {
                 self.count_shutdown_drop(1);
+                if alarm_on_drop {
+                    self.note_protected_drops(1, "shutdown");
+                }
                 return;
             }
             let cap = self.tuning.queue_capacity;
@@ -458,6 +545,9 @@ impl AuditSink {
                 self.counts
                     .dropped_queue_full
                     .fetch_add(1, Ordering::Relaxed);
+                if alarm_on_drop {
+                    self.note_protected_drops(1, "queue_full");
+                }
                 return;
             }
             if occupied >= cap {
@@ -465,13 +555,25 @@ impl AuditSink {
                     .dropped_queue_full
                     .fetch_add(1, Ordering::Relaxed);
                 // Preserve FIFO and keep the admission path constant-time when
-                // a long run of protected records is waiting at the front.
-                if q.rows.front().is_none_or(|(protected, _)| *protected) {
+                // a long run of reserved records or a recovery batch is at the
+                // front.
+                if q.recovery.is_some() || q.rows.front().is_none_or(|r| r.reserved) {
+                    if alarm_on_drop {
+                        self.note_protected_drops(1, "queue_full");
+                    }
                     return;
                 }
-                q.rows.pop_front();
+                if let Some(evicted) = q.rows.pop_front()
+                    && evicted.alarm_on_drop
+                {
+                    self.note_protected_drops(1, "queue_full");
+                }
             }
-            q.rows.push_back((false, row));
+            q.rows.push_back(QueuedRow {
+                reserved: false,
+                alarm_on_drop,
+                bytes,
+            });
             q.rows.len()
         };
         if len >= self.tuning.batch_max {
@@ -504,8 +606,38 @@ impl AuditSink {
             sent: c.sent.load(Ordering::Relaxed),
             dropped_queue_full: c.dropped_queue_full.load(Ordering::Relaxed),
             dropped_rejected: c.dropped_rejected.load(Ordering::Relaxed),
+            dropped_protected: c.dropped_protected.load(Ordering::Relaxed),
             dropped_at_shutdown: c.dropped_at_shutdown.load(Ordering::Relaxed),
             failed_attempts: c.failed_attempts.load(Ordering::Relaxed),
+        }
+    }
+
+    fn note_protected_drops(&self, n: u64, reason: &'static str) {
+        if n == 0 {
+            return;
+        }
+        let total = self
+            .counts
+            .dropped_protected
+            .fetch_add(n, Ordering::Relaxed)
+            + n;
+        tracing::error!(
+            dropped = n,
+            dropped_protected_total = total,
+            reason,
+            "audit sink: protected audit record(s) (reveal or sensitive action) were dropped; reconcile against standard output logs immediately"
+        );
+    }
+
+    /// Build a fresh harmless schema-v1 row to probe an idle endpoint when a
+    /// single queued row has been refused repeatedly.
+    fn fresh_probe_row(&self) -> QueuedRow {
+        let mut ev = AuditEvent::new(super::Action::SettingsApplied, super::Outcome::Success);
+        ev.target = Some("audit_sink_probe".into());
+        QueuedRow {
+            reserved: false,
+            alarm_on_drop: false,
+            bytes: encode(&ev, self.identity.client_id(), self.minimise),
         }
     }
 
@@ -549,8 +681,11 @@ impl AuditSink {
         let mut q = lock(&self.queue);
         q.closed = true;
         q.probe_pending = false;
-        q.rejected_probe = false;
-        std::mem::take(&mut q.rows).len() + std::mem::take(&mut q.in_flight)
+        q.recovery = None;
+        let rows = std::mem::take(&mut q.rows);
+        let protected = rows.iter().filter(|r| r.alarm_on_drop).count() as u64;
+        self.note_protected_drops(protected, "shutdown");
+        rows.len() + std::mem::take(&mut q.in_flight)
     }
 
     async fn run(self: Arc<Self>, mut stop: watch::Receiver<bool>) {
@@ -577,19 +712,30 @@ impl AuditSink {
             };
             next_probe = None;
             let flush_soon = std::mem::take(&mut lock(&self.queue).flush_soon);
-            let flush_all = timed || flush_soon;
+            let mut flush_all = timed || flush_soon;
             loop {
-                let has_probe = lock(&self.queue).rejected_probe;
-                if !flush_all && !has_probe && lock(&self.queue).rows.len() < self.tuning.batch_max
-                {
+                let (in_recovery, more_soon, queued_len) = {
+                    let mut q = lock(&self.queue);
+                    (
+                        q.recovery.is_some(),
+                        std::mem::take(&mut q.flush_soon),
+                        q.rows.len(),
+                    )
+                };
+                flush_all |= more_soon;
+                if !flush_all && !in_recovery && queued_len < self.tuning.batch_max {
                     break;
                 }
-                let Some((batch, is_probe)) = self.next_batch() else {
+                let Some((batch, kind)) = self.next_batch(false) else {
                     break;
                 };
-                match self.deliver(batch, is_probe, None, &mut stop).await {
+                match self.deliver(batch, kind, None, &mut stop).await {
                     Ok(Delivery::Ok) => {
                         probe_backoff = self.tuning.backoff_first;
+                    }
+                    Ok(Delivery::Halved | Delivery::ProbeEndpoint) => {
+                        // Continue immediately without sleeping so batch
+                        // halving and poison-row endpoint checks settle fast.
                     }
                     Ok(Delivery::Rejected) => {
                         next_probe = Some(Instant::now() + probe_backoff);
@@ -611,8 +757,10 @@ impl AuditSink {
         let deadline = Instant::now() + self.tuning.shutdown_grace;
         if let Some(until) = retry_not_before {
             if until >= deadline {
-                let left = std::mem::take(&mut lock(&self.queue).rows).len();
-                self.count_shutdown_drop(left);
+                let rows = std::mem::take(&mut lock(&self.queue).rows);
+                let protected = rows.iter().filter(|r| r.alarm_on_drop).count() as u64;
+                self.note_protected_drops(protected, "shutdown");
+                self.count_shutdown_drop(rows.len());
                 return;
             }
             let wait = until.saturating_duration_since(Instant::now());
@@ -620,21 +768,25 @@ impl AuditSink {
                 tokio::time::sleep(wait).await;
             }
         }
-        while let Some((batch, is_probe)) = self.next_batch() {
+        while let Some((batch, kind)) = self.next_batch(true) {
             if Instant::now() >= deadline {
+                let protected = batch.iter().filter(|r| r.alarm_on_drop).count() as u64;
+                self.note_protected_drops(protected, "shutdown");
                 self.drop_in_flight(&self.counts.dropped_at_shutdown);
                 continue;
             }
             if self
-                .deliver(batch, is_probe, Some(deadline), &mut stop)
+                .deliver(batch, kind, Some(deadline), &mut stop)
                 .await
                 .is_err()
             {
                 // This batch could not be delivered before the deadline (e.g.
                 // Retry-After or timeout). Stop immediately so later batches
                 // are never sent out of order or inside a Retry-After window.
-                let left = std::mem::take(&mut lock(&self.queue).rows).len();
-                self.count_shutdown_drop(left);
+                let rows = std::mem::take(&mut lock(&self.queue).rows);
+                let protected = rows.iter().filter(|r| r.alarm_on_drop).count() as u64;
+                self.note_protected_drops(protected, "shutdown");
+                self.count_shutdown_drop(rows.len());
                 break;
             }
         }
@@ -647,37 +799,67 @@ impl AuditSink {
     }
 
     /// Take the next batch off the queue: at most `batch_max` rows and
-    /// `max_body_bytes` of JSON. A kept rejected probe row is always sent alone
-    /// so it is never mixed with newer rows. A row too big to ever send is
-    /// dropped.
-    fn next_batch(&self) -> Option<(Vec<Vec<u8>>, bool)> {
+    /// `max_body_bytes` of JSON. While settling a refused batch, honours
+    /// `RejectionRecovery::send_limit` (halving) and runs an endpoint check
+    /// after `SINGLE_ROW_RETRIES` single-row refusals. A row too big to ever
+    /// send is dropped and counted once.
+    fn next_batch(&self, shutting_down: bool) -> Option<(Vec<QueuedRow>, BatchKind)> {
         let mut q = lock(&self.queue);
-        if q.rejected_probe {
-            q.rejected_probe = false;
-            if let Some((_, row)) = q.rows.pop_front() {
+        if !shutting_down
+            && let Some(rec) = q.recovery
+            && rec.send_limit == 1
+            && rec.single_refusals >= SINGLE_ROW_RETRIES
+        {
+            if !rec.tried_second && q.rows.len() > 1 {
+                let row = q.rows.remove(1).expect("second row exists");
                 q.in_flight = 1;
-                return Some((vec![row], true));
+                return Some((vec![row], BatchKind::EndpointCheck { synthetic: false }));
             }
+            if !q.rows.is_empty() {
+                let probe = self.fresh_probe_row();
+                q.in_flight = 1;
+                return Some((vec![probe], BatchKind::EndpointCheck { synthetic: true }));
+            }
+            q.recovery = None;
         }
+
+        let (kind, limit) = if !shutting_down && let Some(rec) = q.recovery {
+            (
+                BatchKind::Recovery,
+                rec.send_limit.min(rec.unsettled.max(1)).max(1),
+            )
+        } else {
+            (BatchKind::Normal, self.tuning.batch_max)
+        };
+
         let mut batch = Vec::new();
         // `[` and `]`.
         let mut size = 2;
-        while let Some((_, row)) = q.rows.front() {
-            if row.len() + 2 > self.tuning.max_body_bytes {
-                q.rows.pop_front();
+        while let Some(front) = q.rows.front() {
+            if front.bytes.len() + 2 > self.tuning.max_body_bytes {
+                let dropped = q.rows.pop_front().expect("row at front");
                 self.counts.dropped_rejected.fetch_add(1, Ordering::Relaxed);
+                if dropped.alarm_on_drop {
+                    self.note_protected_drops(1, "oversized");
+                }
+                if let Some(rec) = q.recovery.as_mut() {
+                    rec.unsettled = rec.unsettled.saturating_sub(1);
+                    if rec.unsettled == 0 {
+                        q.recovery = None;
+                    }
+                }
                 tracing::warn!("audit sink: an event too large to send was dropped");
                 continue;
             }
-            let add = row.len() + usize::from(!batch.is_empty());
-            if batch.len() >= self.tuning.batch_max || size + add > self.tuning.max_body_bytes {
+            let add = front.bytes.len() + usize::from(!batch.is_empty());
+            if batch.len() >= limit || size + add > self.tuning.max_body_bytes {
                 break;
             }
             size += add;
-            batch.push(q.rows.pop_front().expect("row at front").1);
+            batch.push(q.rows.pop_front().expect("row at front"));
         }
         q.in_flight = batch.len();
-        (!batch.is_empty()).then_some((batch, false))
+        (!batch.is_empty()).then_some((batch, kind))
     }
 
     // A status snapshot must never show a batch both waiting and lost.
@@ -693,13 +875,14 @@ impl AuditSink {
     /// wait was Keyring's own backoff, since there may be no later.
     async fn deliver(
         &self,
-        batch: Vec<Vec<u8>>,
-        is_probe: bool,
+        batch: Vec<QueuedRow>,
+        kind: BatchKind,
         deadline: Option<Instant>,
         stop: &mut watch::Receiver<bool>,
     ) -> Result<Delivery, Option<Instant>> {
         let (batch, body) = match tokio::task::spawn_blocking(move || {
-            let res = gzip_array(&batch);
+            let slices: Vec<&[u8]> = batch.iter().map(|r| r.bytes.as_slice()).collect();
+            let res = gzip_slices(&slices);
             (batch, res)
         })
         .await
@@ -720,6 +903,8 @@ impl AuditSink {
                     match tokio::time::timeout(left, self.send(&body)).await {
                         Ok(sent) => sent,
                         Err(_) => {
+                            let protected = batch.iter().filter(|r| r.alarm_on_drop).count() as u64;
+                            self.note_protected_drops(protected, "shutdown");
                             self.drop_in_flight(&self.counts.dropped_at_shutdown);
                             return Err(None);
                         }
@@ -728,46 +913,169 @@ impl AuditSink {
             };
             match sent {
                 Sent::Ok => {
-                    *lock(&self.failing) = None;
-                    let mut q = lock(&self.queue);
-                    q.last_confirmed = Some(SystemTime::now());
-                    q.in_flight = 0;
-                    q.probe_pending = false;
-                    self.counts
-                        .sent
-                        .fetch_add(batch.len() as u64, Ordering::Relaxed);
+                    let mut clear_failing = false;
+                    {
+                        let mut q = lock(&self.queue);
+                        q.last_confirmed = Some(SystemTime::now());
+                        q.in_flight = 0;
+                        q.probe_pending = false;
+                        match kind {
+                            BatchKind::Normal => {
+                                self.counts
+                                    .sent
+                                    .fetch_add(batch.len() as u64, Ordering::Relaxed);
+                                clear_failing = q.recovery.is_none();
+                            }
+                            BatchKind::Recovery => {
+                                let delivered = batch.len();
+                                self.counts
+                                    .sent
+                                    .fetch_add(delivered as u64, Ordering::Relaxed);
+                                if let Some(rec) = q.recovery.as_mut() {
+                                    rec.unsettled = rec.unsettled.saturating_sub(delivered);
+                                    rec.single_refusals = 0;
+                                    rec.tried_second = false;
+                                    if rec.unsettled == 0 {
+                                        q.recovery = None;
+                                        clear_failing = true;
+                                    } else if delivered == 1 && rec.send_limit == 1 {
+                                        // First-row probe succeeded: advance to
+                                        // the halved batch size for the rest.
+                                        rec.send_limit = rec.halved_size.max(1);
+                                    }
+                                } else {
+                                    clear_failing = true;
+                                }
+                            }
+                            BatchKind::EndpointCheck { synthetic } => {
+                                // Endpoint accepted another valid row: rows[0]
+                                // is proven to be a poison row refused alone.
+                                // Drop it once and immediately settle the rest.
+                                if !synthetic {
+                                    self.counts.sent.fetch_add(1, Ordering::Relaxed);
+                                }
+                                if let Some(poison) = q.rows.pop_front() {
+                                    self.counts.dropped_rejected.fetch_add(1, Ordering::Relaxed);
+                                    if poison.alarm_on_drop {
+                                        self.note_protected_drops(1, "rejected_alone");
+                                    } else {
+                                        tracing::warn!(
+                                            "audit sink: dropped one permanently refused audit event after endpoint check succeeded"
+                                        );
+                                    }
+                                }
+                                // Send any queued rows behind the dropped row at once.
+                                if !q.rows.is_empty() {
+                                    q.flush_soon = true;
+                                }
+                                let settled = 1 + usize::from(!synthetic);
+                                if let Some(rec) = q.recovery.as_mut() {
+                                    rec.unsettled = rec.unsettled.saturating_sub(settled);
+                                    rec.single_refusals = 0;
+                                    rec.tried_second = false;
+                                    if rec.unsettled == 0 {
+                                        q.recovery = None;
+                                        clear_failing = true;
+                                    } else {
+                                        rec.send_limit = rec.halved_size.max(1);
+                                    }
+                                } else {
+                                    clear_failing = true;
+                                }
+                            }
+                        }
+                    }
+                    if clear_failing {
+                        *lock(&self.failing) = None;
+                    }
                     return Ok(Delivery::Ok);
                 }
                 Sent::Rejected => {
-                    // Stay failing until a genuine HTTP 204 confirms delivery.
-                    // Keep one row at the front of the queue to probe on
-                    // backoff without counting it as lost unless it is later
-                    // discarded (for example on shutdown, or after a second
-                    // refusal when newer rows are waiting behind it).
+                    // Never drop good rows from a refused batch: put the whole
+                    // batch back, probe its first row, and halve any sub-batch
+                    // refused again. Only a single row refused alone while the
+                    // endpoint accepts another row is isolated and dropped.
                     self.note_failure();
                     let mut q = lock(&self.queue);
                     q.probe_pending = false;
                     q.in_flight = 0;
                     if deadline.is_some() {
-                        self.counts
-                            .dropped_rejected
-                            .fetch_add(batch.len() as u64, Ordering::Relaxed);
-                    } else if is_probe && !q.rows.is_empty() {
-                        self.counts.dropped_rejected.fetch_add(1, Ordering::Relaxed);
-                    } else {
-                        let mut iter = batch.into_iter();
-                        if let Some(first) = iter.next() {
-                            let extras = iter.len();
-                            if extras > 0 {
-                                self.counts
-                                    .dropped_rejected
-                                    .fetch_add(extras as u64, Ordering::Relaxed);
+                        if !matches!(kind, BatchKind::EndpointCheck { synthetic: true }) {
+                            self.counts
+                                .dropped_rejected
+                                .fetch_add(batch.len() as u64, Ordering::Relaxed);
+                            let protected = batch.iter().filter(|r| r.alarm_on_drop).count() as u64;
+                            self.note_protected_drops(protected, "rejected_at_shutdown");
+                        }
+                        return Ok(Delivery::Rejected);
+                    }
+                    match kind {
+                        BatchKind::EndpointCheck { synthetic } => {
+                            if !synthetic {
+                                // Put rows[1] back and immediately check with a
+                                // fresh harmless probe row in case rows[1] was
+                                // also malformed on a healthy endpoint.
+                                for row in batch.into_iter().rev() {
+                                    let pos = 1.min(q.rows.len());
+                                    q.rows.insert(pos, row);
+                                }
+                                if let Some(rec) = q.recovery.as_mut() {
+                                    rec.tried_second = true;
+                                    rec.send_limit = 1;
+                                }
+                                return Ok(Delivery::ProbeEndpoint);
                             }
-                            q.rows.push_front((true, first));
-                            q.rejected_probe = true;
+                            // Even a fresh harmless probe row was refused: the
+                            // endpoint or DCR itself is broken, not rows[0].
+                            if let Some(rec) = q.recovery.as_mut() {
+                                rec.single_refusals = 0;
+                                rec.tried_second = false;
+                                rec.send_limit = 1;
+                            }
+                            return Ok(Delivery::Rejected);
+                        }
+                        BatchKind::Normal => {
+                            let n = batch.len();
+                            for row in batch.into_iter().rev() {
+                                q.rows.push_front(row);
+                            }
+                            q.recovery = Some(RejectionRecovery {
+                                unsettled: n,
+                                send_limit: 1,
+                                halved_size: (n / 2).max(1),
+                                single_refusals: u32::from(n == 1),
+                                tried_second: false,
+                            });
+                            return Ok(Delivery::Rejected);
+                        }
+                        BatchKind::Recovery => {
+                            let n = batch.len();
+                            for row in batch.into_iter().rev() {
+                                q.rows.push_front(row);
+                            }
+                            let rec = q.recovery.get_or_insert(RejectionRecovery {
+                                unsettled: n,
+                                send_limit: 1,
+                                halved_size: (n / 2).max(1),
+                                single_refusals: 0,
+                                tried_second: false,
+                            });
+                            if n > 1 {
+                                let halved = (n / 2).max(1);
+                                rec.halved_size = halved;
+                                rec.send_limit = halved;
+                                rec.single_refusals = 0;
+                                rec.tried_second = false;
+                                return Ok(Delivery::Halved);
+                            }
+                            rec.send_limit = 1;
+                            rec.single_refusals = rec.single_refusals.saturating_add(1);
+                            if rec.single_refusals >= SINGLE_ROW_RETRIES {
+                                return Ok(Delivery::ProbeEndpoint);
+                            }
+                            return Ok(Delivery::Rejected);
                         }
                     }
-                    return Ok(Delivery::Rejected);
                 }
                 Sent::Retry(after) => {
                     self.note_failure();
@@ -776,6 +1084,9 @@ impl AuditSink {
                     match deadline {
                         Some(d) => {
                             if d.saturating_duration_since(Instant::now()) <= wait {
+                                let protected =
+                                    batch.iter().filter(|r| r.alarm_on_drop).count() as u64;
+                                self.note_protected_drops(protected, "shutdown");
                                 self.drop_in_flight(&self.counts.dropped_at_shutdown);
                                 return Err(None);
                             }
@@ -786,15 +1097,25 @@ impl AuditSink {
                             tokio::select! {
                                 () = tokio::time::sleep(wait) => {}
                                 _ = stop.wait_for(|s| *s) => {
-                                    // Put it back at the front for the
+                                    // Put real rows back at the front for the
                                     // shutdown flush, carrying the Retry-After
                                     // deadline so shutdown never retries
                                     // before the endpoint said to.
                                     let mut q = lock(&self.queue);
                                     q.in_flight = 0;
-                                    q.rejected_probe = is_probe;
-                                    for row in batch.into_iter().rev() {
-                                        q.rows.push_front((true, row));
+                                    match kind {
+                                        BatchKind::EndpointCheck { synthetic: true } => {}
+                                        BatchKind::EndpointCheck { synthetic: false } => {
+                                            for row in batch.into_iter().rev() {
+                                                let pos = 1.min(q.rows.len());
+                                                q.rows.insert(pos, row);
+                                            }
+                                        }
+                                        BatchKind::Normal | BatchKind::Recovery => {
+                                            for row in batch.into_iter().rev() {
+                                                q.rows.push_front(row);
+                                            }
+                                        }
                                     }
                                     return Err(wait_until);
                                 }
@@ -866,7 +1187,10 @@ impl AuditSink {
                 )
             }
             _ => {
-                tracing::warn!(status, "audit sink: ingestion refused a batch; dropped");
+                tracing::warn!(
+                    status,
+                    "audit sink: ingestion refused a batch; will probe and isolate"
+                );
                 Sent::Rejected
             }
         }
@@ -874,7 +1198,7 @@ impl AuditSink {
 }
 
 /// The rows as one gzipped JSON array.
-fn gzip_array(rows: &[Vec<u8>]) -> std::io::Result<Vec<u8>> {
+fn gzip_slices(rows: &[&[u8]]) -> std::io::Result<Vec<u8>> {
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     gz.write_all(b"[")?;
     for (i, r) in rows.iter().enumerate() {
@@ -885,6 +1209,12 @@ fn gzip_array(rows: &[Vec<u8>]) -> std::io::Result<Vec<u8>> {
     }
     gz.write_all(b"]")?;
     gz.finish()
+}
+
+#[cfg(test)]
+fn gzip_array(rows: &[Vec<u8>]) -> std::io::Result<Vec<u8>> {
+    let slices: Vec<&[u8]> = rows.iter().map(Vec::as_slice).collect();
+    gzip_slices(&slices)
 }
 
 #[cfg(test)]
@@ -960,10 +1290,10 @@ mod tests {
         drop(restored);
         ev.item_name = Some("protected".into());
         in_flight.commit(&ev);
-        let (batch, is_probe) = sink.next_batch().unwrap();
-        assert!(!is_probe);
+        let (batch, kind) = sink.next_batch(false).unwrap();
+        assert_eq!(kind, BatchKind::Normal);
         assert_eq!(batch.len(), 2);
-        let protected: Value = serde_json::from_slice(&batch[1]).unwrap();
+        let protected: Value = serde_json::from_slice(&batch[1].bytes).unwrap();
         assert_eq!(protected["ItemName"], "protected");
         sink.shutdown().await;
     }

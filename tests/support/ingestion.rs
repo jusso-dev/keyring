@@ -39,6 +39,8 @@ pub(crate) struct Call {
     pub gzipped: bool,
 }
 
+type RejectHook = Box<dyn Fn(&[Value]) -> Option<u16> + Send + Sync>;
+
 #[derive(Default)]
 pub(crate) struct IngestionState {
     /// Calls that were accepted, in order.
@@ -50,6 +52,9 @@ pub(crate) struct IngestionState {
     pub script: Mutex<VecDeque<(u16, Option<u64>)>>,
     /// Answer every request with this, until cleared.
     pub always: Mutex<Option<u16>>,
+    /// Optional predicate evaluated on parsed rows (e.g. proxy batch-size limit
+    /// or one permanently rejected poison row).
+    pub reject_if: Mutex<Option<RejectHook>>,
     /// If set, the next ingestion request signals the sender and waits on the
     /// receiver before answering (for deterministic in-flight probe tests).
     pub pause: Mutex<
@@ -182,6 +187,9 @@ async fn ingest(
     let Ok(Value::Array(rows)) = serde_json::from_slice::<Value>(&raw) else {
         return violation("body isn't a JSON array".into());
     };
+    if let Some(code) = s.reject_if.lock().unwrap().as_ref().and_then(|f| f(&rows)) {
+        return StatusCode::from_u16(code).unwrap().into_response();
+    }
     s.accepted.lock().unwrap().push(Call {
         rows,
         raw_len: raw.len(),

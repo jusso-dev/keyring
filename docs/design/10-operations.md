@@ -7,7 +7,7 @@ None needs sign-in, and none shows an address, token or row.
 | Endpoint | Answers | Use |
 |---|---|---|
 | `/healthz` | `ok` while the process serves requests | Liveness and readiness probes (the templates set it) |
-| `/healthz/audit` | `status=ok`, `degraded` or `off`, with counts (`queued`, `in_flight`, `last_confirmed`, `sent`, `dropped_queue_full`, `dropped_rejected`, `dropped_at_shutdown`, `failed_attempts`); 503 while degraded | A probe from inside your network, or an alert on Keyring's log. The templates never let Azure Monitor's availability tests in. Degraded means a minute of failure with no success, or a full queue |
+| `/healthz/audit` | `status=ok`, `degraded` or `off`, with counts (`queued`, `in_flight`, `last_confirmed`, `sent`, `dropped_queue_full`, `dropped_rejected`, `dropped_protected`, `dropped_at_shutdown`, `failed_attempts`); 503 while degraded | A probe from inside your network, or an alert on Keyring's log. The templates never let Azure Monitor's availability tests in. Degraded means a cold-start probe has not yet confirmed HTTP 204, a minute of failure with no settled recovery since, or a full queue; any non-zero `dropped_protected` logs an `ERROR` alarm and emails admins immediately |
 | `/healthz/notify` | `status=ok`, `degraded` or `off`, with counts (`queued`, `delivered`, `failed`, `unknown`, `dropped_queue_full`, `dropped_at_shutdown`, `rate_limited`, `not_allowed`, `invalid`, `failed_attempts`); 503 while degraded | A probe from inside your network, as above. A failing sender is never emailed about |
 
 ## Logs

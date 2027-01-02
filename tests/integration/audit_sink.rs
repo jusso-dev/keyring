@@ -248,39 +248,41 @@ async fn a_web_page_is_not_taken_for_an_answer() {
     assert_eq!(r.sink.health().failed_attempts, 4);
 }
 
-/// One refused batch keeps its first row at the front of the queue to probe
-/// again without a user, drops any extra rows once, and clears failure as soon
-/// as a 204 arrives.
+/// One short 400 on a multi-row batch puts the whole batch back, probes with
+/// the first row, and delivers every row with zero loss — never dropping the
+/// rest of the batch.
 #[tokio::test]
 async fn a_400_drops_the_batch_and_counts_it() {
     let r = rig(quick()).await;
     // Establish the sink first so we verify a single transient 400 recovers
-    // through the probe without degrading and without any extra user event.
+    // through the probe without degrading, without dropping any row, and
+    // without waiting for any extra user event.
     r.sink.enqueue(&event(99));
     until("baseline", || r.sink.health().sent == 1).await;
 
     r.ingest.state.script.lock().unwrap().push_back((400, None));
     r.sink.enqueue(&event(0));
     r.sink.enqueue(&event(1));
-    // Extra row is dropped once; the first row probes again automatically and
-    // arrives without waiting for any user traffic.
-    until("probe recovered", || r.sink.health().sent == 2).await;
-    assert_eq!(r.sink.health().dropped_rejected, 1);
-    assert_eq!(r.ingest.state.rows()[1]["ItemName"], "item-0");
+    // Both rows survive the transient 400 and arrive in order.
+    until("both rows recovered", || r.sink.health().sent == 3).await;
+    assert_eq!(r.sink.health().dropped_rejected, 0);
+    assert_eq!(r.sink.health().dropped_protected, 0);
+    assert_eq!(item_names(&r), ["item-99", "item-0", "item-1"]);
     assert!(!r.sink.degraded());
 
     // Subsequent events continue normally.
     r.sink.enqueue(&event(2));
-    until("the next", || r.sink.health().sent == 3).await;
-    assert_eq!(r.ingest.state.rows()[2]["ItemName"], "item-2");
-    assert_eq!(r.sink.health().dropped_rejected, 1);
+    until("the next", || r.sink.health().sent == 4).await;
+    assert_eq!(item_names(&r), ["item-99", "item-0", "item-1", "item-2"]);
+    assert_eq!(r.sink.health().dropped_rejected, 0);
     assert!(!r.sink.degraded());
 }
 
-/// After a confirmed 204, a deleted rule (404) or persistent 400 keeps one
-/// row probing on backoff without counting retries in `dropped_rejected`,
-/// degrades after `degraded_after`, stays degraded across silence and slow
-/// trickle events until a genuine 204 arrives, and recovers automatically.
+/// After a confirmed 204, a deleted rule (404) keeps all queued rows intact
+/// (the endpoint check also fails with 404, so nothing is dropped), degrades
+/// after `degraded_after`, stays degraded across silence and slow trickle
+/// events until a genuine 204 arrives, and recovers automatically with every
+/// row delivered.
 #[tokio::test]
 async fn batches_refused_one_after_another_mean_degraded() {
     let r = rig(quick()).await;
@@ -289,33 +291,30 @@ async fn batches_refused_one_after_another_mean_degraded() {
 
     *r.ingest.state.always.lock().unwrap() = Some(404);
     r.sink.enqueue(&event(0));
-    // Multiple probes fail while the kept row retries; retries are NOT counted
-    // as lost events in dropped_rejected.
+    // Multiple probes fail while the kept row retries; neither the row nor the
+    // endpoint check is counted as dropped because the endpoint itself is 404.
     until("degraded after repeated probes", || {
         r.sink.degraded() && r.sink.health().failed_attempts >= 3
     })
     .await;
     assert_eq!(r.sink.health().dropped_rejected, 0);
 
-    // Enqueueing a later event discards the previous rejected probe ONCE and
-    // keeps the sink degraded without resetting the failure clock.
+    // Enqueueing a later event keeps both rows queued and keeps the sink
+    // degraded without resetting the failure clock or dropping either row.
     r.sink.enqueue(&event(1));
-    until("old probe discarded once", || {
-        r.sink.health().dropped_rejected == 1
-    })
-    .await;
     tokio::time::sleep(Duration::from_millis(120)).await;
     assert!(r.sink.degraded());
-    assert_eq!(r.sink.health().dropped_rejected, 1);
+    assert_eq!(r.sink.health().dropped_rejected, 0);
 
-    // Restoring the rule lets the kept probe row succeed automatically without
-    // any further user traffic.
+    // Restoring the rule lets the sink recover automatically and deliver both
+    // queued rows without any further user traffic.
     *r.ingest.state.always.lock().unwrap() = None;
     until("recovered automatically", || {
-        !r.sink.degraded() && r.sink.health().sent == 2
+        !r.sink.degraded() && r.sink.health().sent == 3
     })
     .await;
-    assert_eq!(r.sink.health().dropped_rejected, 1);
+    assert_eq!(r.sink.health().dropped_rejected, 0);
+    assert_eq!(item_names(&r), ["item-99", "item-0", "item-1"]);
 }
 
 #[tokio::test]
@@ -1445,12 +1444,19 @@ async fn agency_audit_status_tracks_retries_loss_acknowledgement_and_restart() {
     assert!(retry.contains("Waiting for confirmation</dt><dd>1"));
     assert!(retry.contains("Lost since start</dt><dd>0"));
     assert!(retry.contains("Last confirmed delivery</dt><dd>Unknown"));
-    *ingest.state.always.lock().unwrap() = Some(400);
-    sink.enqueue(&event(2));
-    until("dropped", || sink.health().dropped_rejected == 1).await;
-    assert!(status().await.contains("Lost since start</dt><dd>1"));
+    // Reject only item-1 while accepting item-2 so item-1 is isolated and
+    // dropped once while item-2 confirms delivery.
     *ingest.state.always.lock().unwrap() = None;
-    until("accepted", || sink.health().sent == 1).await;
+    *ingest.state.reject_if.lock().unwrap() = Some(Box::new(|rows| {
+        rows.iter()
+            .any(|row| row["ItemName"] == "item-1")
+            .then_some(400)
+    }));
+    sink.enqueue(&event(2));
+    until("dropped and accepted", || {
+        sink.health().dropped_rejected == 1 && sink.health().sent == 1
+    })
+    .await;
     let sent = status().await;
     assert!(sent.contains("Last confirmed delivery</dt><dd>20"));
     assert!(sent.contains("Waiting for confirmation</dt><dd>0"));
@@ -1940,4 +1946,264 @@ async fn startup_probe_pending_marks_healthz_degraded_and_refuses_reserve() {
         StatusCode::OK
     );
     sink.shutdown().await;
+}
+
+/// A short 400/413 on a 20-row batch must NOT drop the other 19 rows: put the
+/// whole batch back, probe with the first row, then halve any sub-batch refused
+/// again (for example a proxy body limit) so every row is delivered with zero
+/// loss.
+#[tokio::test]
+async fn short_refusal_and_proxy_batch_limit_deliver_every_row_without_loss() {
+    // 1. One transient 400 on a batch of 20 delivers all 20 rows with 0 lost.
+    let r = rig(Tuning {
+        flush_every: Duration::from_millis(80),
+        batch_max: 20,
+        ..quick()
+    })
+    .await;
+    r.sink.enqueue(&event(999));
+    until("baseline", || r.sink.health().sent == 1).await;
+
+    r.ingest.state.script.lock().unwrap().push_back((400, None));
+    for n in 0..20 {
+        r.sink.enqueue(&event(n));
+    }
+    until("all 20 delivered", || r.sink.health().sent == 21).await;
+    assert_eq!(r.sink.health().dropped_rejected, 0);
+    assert!(!r.sink.degraded());
+    r.sink.shutdown().await;
+
+    // 2. Proxy body limit: any batch of > 2 rows gets 413, <= 2 gets 204.
+    // Every row must still arrive via batch halving with zero loss.
+    let r = rig(Tuning {
+        flush_every: Duration::from_millis(80),
+        batch_max: 20,
+        ..quick()
+    })
+    .await;
+    r.sink.enqueue(&event(999));
+    until("baseline", || r.sink.health().sent == 1).await;
+
+    *r.ingest.state.reject_if.lock().unwrap() =
+        Some(Box::new(|rows| (rows.len() > 2).then_some(413)));
+    for n in 0..20 {
+        r.sink.enqueue(&event(n));
+    }
+    until("all 20 halved and delivered", || r.sink.health().sent == 21).await;
+    assert_eq!(r.sink.health().dropped_rejected, 0);
+    assert!(!r.sink.degraded());
+    r.sink.shutdown().await;
+}
+
+/// One permanently refused poison row mixed with good rows (or alone on an
+/// idle healthy site) is isolated and dropped ONCE while all good rows arrive,
+/// without closing the idle healthy site for 60 seconds.
+#[tokio::test]
+async fn one_poison_row_is_isolated_and_dropped_once_on_busy_and_idle_sites() {
+    let is_poison = |rows: &[serde_json::Value]| {
+        rows.iter()
+            .any(|row| row["ItemName"] == "poison-secret")
+            .then_some(400)
+    };
+
+    // 1. Busy site: 1 poison row inside a batch of 5. The 4 good rows must
+    // arrive immediately after isolating and dropping the poison row once.
+    let r = rig(Tuning {
+        flush_every: Duration::from_millis(80),
+        batch_max: 5,
+        degraded_after: Duration::from_secs(60),
+        ..quick()
+    })
+    .await;
+    r.sink.enqueue(&event(999));
+    until("baseline", || r.sink.health().sent == 1).await;
+    *r.ingest.state.reject_if.lock().unwrap() = Some(Box::new(is_poison));
+
+    for n in 0..5 {
+        let mut ev = event(n);
+        if n == 2 {
+            ev.item_name = Some("poison-secret".into());
+        }
+        r.sink.enqueue(&ev);
+    }
+    until("4 good rows delivered and 1 poison dropped", || {
+        r.sink.health().sent == 5 && r.sink.health().dropped_rejected == 1 && !r.sink.degraded()
+    })
+    .await;
+    let names = item_names(&r);
+    for good in ["item-0", "item-1", "item-3", "item-4"] {
+        assert!(names.contains(&good.to_owned()), "{names:?}");
+    }
+    assert!(!names.contains(&"poison-secret".to_owned()), "{names:?}");
+    r.sink.shutdown().await;
+
+    // 2. Idle healthy site: ONLY the poison row arrives, with no further user
+    // traffic. After a few refusals, the sink probes with a fresh harmless row,
+    // drops the poison row once, and stays healthy without degrading.
+    let r = rig(Tuning {
+        flush_every: Duration::from_secs(5),
+        degraded_after: Duration::from_millis(400),
+        backoff_first: Duration::from_millis(30),
+        backoff_max: Duration::from_millis(60),
+        ..quick()
+    })
+    .await;
+    r.sink.enqueue(&event(999));
+    r.sink.flush_now();
+    until("baseline", || r.sink.health().sent == 1).await;
+    *r.ingest.state.reject_if.lock().unwrap() = Some(Box::new(is_poison));
+
+    let mut poison = event(1);
+    poison.item_name = Some("poison-secret".into());
+    r.sink.enqueue(&poison);
+    r.sink.flush_now();
+    until("poison dropped via idle endpoint probe", || {
+        r.sink.health().dropped_rejected == 1 && !r.sink.degraded()
+    })
+    .await;
+    // Wait past degraded_after to prove the idle site stays healthy.
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    assert!(!r.sink.degraded(), "idle healthy site must not close");
+    assert_eq!(r.sink.health().dropped_rejected, 1);
+    r.sink.shutdown().await;
+}
+
+/// 1. `failing` (and therefore `degraded` once past `degraded_after`) must NOT
+///    clear on the first single-row probe 204 — it stays set until the entire
+///    refused batch is settled.
+/// 2. Dropping a reveal record increments `dropped_protected`, prints
+///    `dropped_protected=1` on `/healthz/audit`, and immediately emails
+///    `KEYRING_NOTIFY_ADMINS` via `HealthWatch` without waiting 5 minutes even
+///    when the sink is not degraded.
+#[tokio::test]
+async fn failing_waits_for_full_batch_settlement_and_dropped_reveal_alarms_immediately() {
+    // Part 1: failing stays set until all 4 rows of the refused batch settle.
+    let r = rig(Tuning {
+        flush_every: Duration::from_millis(50),
+        batch_max: 4,
+        degraded_after: Duration::from_millis(120),
+        backoff_first: Duration::from_millis(40),
+        backoff_max: Duration::from_millis(60),
+        ..quick()
+    })
+    .await;
+    r.sink.enqueue(&event(999));
+    until("baseline", || r.sink.health().sent == 1).await;
+
+    // Refuse the 4-row batch and keep refusing long enough to cross degraded_after.
+    *r.ingest.state.always.lock().unwrap() = Some(400);
+    for n in 0..4 {
+        r.sink.enqueue(&event(n));
+    }
+    until("degraded on refused 4-row batch", || r.sink.degraded()).await;
+
+    // Now allow the 1-row probe (item-0) to succeed, and pause the very next
+    // request (the halved sub-batch for item-1..item-2) BEFORE it returns 204.
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let pause_holder = Arc::new(std::sync::Mutex::new(Some((entered_tx, release_rx))));
+    let ingest_state = r.ingest.state.clone();
+    *r.ingest.state.always.lock().unwrap() = None;
+    *r.ingest.state.reject_if.lock().unwrap() = Some(Box::new(move |rows| {
+        if rows.len() == 1 && rows[0]["ItemName"] == "item-0" {
+            // Arm the pause for the next request (sub-batch after probe).
+            if let Some(p) = pause_holder.lock().unwrap().take() {
+                *ingest_state.pause.lock().unwrap() = Some(p);
+            }
+        }
+        None
+    }));
+
+    tokio::time::timeout(Duration::from_secs(5), entered_rx)
+        .await
+        .expect("sub-batch entered ingestion after first-row probe")
+        .unwrap();
+    // Row 0 succeeded (sent == 2), yet the refused 4-row batch is NOT settled:
+    // the sink MUST still be degraded!
+    assert!(r.sink.health().sent >= 2);
+    assert!(
+        r.sink.degraded(),
+        "first-row probe 204 must not clear failing before the refused batch is settled"
+    );
+
+    let _ = release_tx.send(());
+    until("entire 4-row batch settled", || {
+        r.sink.health().sent == 5 && !r.sink.degraded()
+    })
+    .await;
+    assert_eq!(r.sink.health().dropped_rejected, 0);
+    r.sink.shutdown().await;
+
+    // Part 2: dropping a reveal record increments dropped_protected, appears
+    // on /healthz/audit, and immediately triggers a HealthWatch admin email
+    // without waiting 5 minutes even when degraded == false.
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let acs = support::acs::start().await;
+    let mut extra = sink_settings(&ingest, &identity);
+    extra.extend([
+        (
+            "KEYRING_NOTIFY_ACS_ENDPOINT",
+            "https://keyring-test.australia.communication.azure.com".to_owned(),
+        ),
+        (
+            "KEYRING_NOTIFY_SENDER",
+            "DoNotReply@mail.example.com".to_owned(),
+        ),
+        ("KEYRING_NOTIFY_ADMINS", "ops@example.com".to_owned()),
+        ("KEYRING_NOTIFY_TYPES", "health".to_owned()),
+        ("KEYRING_TEST_NOTIFY_ACS_URL", acs.url()),
+    ]);
+    let w = sink_world_with(extra).await;
+    let sink = w.state.audit_sink.clone().unwrap();
+
+    sink.enqueue(&event(999));
+    until("baseline confirmed", || sink.health().sent == 1).await;
+
+    *ingest.state.reject_if.lock().unwrap() = Some(Box::new(|rows| {
+        rows.iter()
+            .any(|row| row["ItemName"] == "poison-reveal")
+            .then_some(400)
+    }));
+    let mut poison_reveal = AuditEvent::new(Action::SecretReveal, Outcome::Success);
+    poison_reveal.item_name = Some("poison-reveal".into());
+    sink.enqueue(&poison_reveal);
+    sink.enqueue(&event(2));
+
+    until("poison reveal isolated and dropped once", || {
+        sink.health().dropped_protected == 1
+            && sink.health().dropped_rejected == 1
+            && sink.health().sent == 2
+            && !sink.degraded()
+    })
+    .await;
+
+    let (status, body) = health(&w).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("dropped_protected=1\n"), "{body}");
+
+    // One immediate HealthWatch tick (no 5-minute wait, sink not degraded)
+    // must email KEYRING_NOTIFY_ADMINS immediately.
+    let health_watch = w
+        .state
+        .health
+        .as_ref()
+        .expect("health watch enabled with health notify type");
+    health_watch.tick();
+    until("protected-drop alarm email delivered", || {
+        !acs.state.attempts().is_empty()
+    })
+    .await;
+    let sent = acs.state.attempts();
+    assert_eq!(sent.len(), 1);
+    let body_text = sent[0].body["content"]["plainText"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        body_text.contains("Protected audit records were dropped from Keyring's audit sink"),
+        "{body_text}"
+    );
+    assert!(acs.state.violations().is_empty());
+    sink.shutdown().await;
+    w.state.notifier.as_ref().unwrap().shutdown().await;
 }

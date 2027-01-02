@@ -4,6 +4,10 @@
 //! - **Audit sink degraded** for more than [`Tuning::sink_after`] (five
 //!   minutes): one email when the incident starts and one when it ends,
 //!   with drop counts, nothing in between.
+//! - **Dropped protected audit records:** immediate email (without waiting
+//!   five minutes, even if the sink is not degraded) whenever a reserved or
+//!   sensitive audit record (reveal, private key download, copy, share,
+//!   revoke, reveal-limit change or purge) is dropped from the audit sink.
 //! - **Refusal burst:** more than `KEYRING_NOTIFY_BURST_THRESHOLD` (default
 //!   20) `refused` or `denied` audit events from one person, or, with no
 //!   person on the event, from one client IP, in [`Tuning::burst_window`]
@@ -326,6 +330,37 @@ impl SecretStep {
 /// tried again.
 const AGAIN: Duration = Duration::from_secs(3600);
 
+/// Tracks protected audit drops already alerted to admins so each rise fires
+/// one immediate alarm email without waiting for `Tuning::sink_after`.
+#[derive(Default)]
+struct ProtectedDropAlert {
+    alerted: u64,
+    asked: Option<(Asked, u64)>,
+    again_at: Option<SystemTime>,
+}
+
+impl ProtectedDropAlert {
+    fn take_due(&mut self, current: u64, now: SystemTime) -> Option<(u64, u64)> {
+        if let Some((mut asked, before)) = self.asked.take() {
+            match asked.answer() {
+                Some(true) => {}
+                None => self.asked = Some((asked, before)),
+                Some(false) => {
+                    self.alerted = before;
+                    self.again_at = Some(asked.at + AGAIN);
+                }
+            }
+        }
+        if current > self.alerted && self.again_at.is_none_or(|at| now >= at) {
+            let newly = current - self.alerted;
+            self.alerted = current;
+            self.again_at = None;
+            return Some((newly, current));
+        }
+        None
+    }
+}
+
 /// What has been emailed about the client secret's date.
 #[derive(Default)]
 struct SecretNotice {
@@ -366,6 +401,9 @@ pub struct HealthWatch {
     sink_incident: Mutex<SinkIncident>,
     /// Its "started" email, while nobody knows whether it was accepted.
     sink_asked: Mutex<Option<Asked>>,
+    /// Protected audit drops already alerted to admins, plus any in-flight
+    /// alert delivery and retry-after time if enqueueing failed.
+    protected_drops: Mutex<ProtectedDropAlert>,
     /// Email sending is degraded and a `warn` line has said so.
     notify_degraded: Mutex<bool>,
     secret: Mutex<SecretNotice>,
@@ -399,6 +437,7 @@ impl HealthWatch {
             bursts: Mutex::new(Bursts::default()),
             sink_incident: Mutex::new(SinkIncident::default()),
             sink_asked: Mutex::new(None),
+            protected_drops: Mutex::new(ProtectedDropAlert::default()),
             notify_degraded: Mutex::new(false),
             secret: Mutex::default(),
             stop,
@@ -472,6 +511,7 @@ impl HealthWatch {
     fn check_sink(&self, now: SystemTime) {
         let Some(sink) = &self.sink else { return };
         let h = sink.health();
+        self.check_protected_drops(h, now);
         let mut asked = lock(&self.sink_asked);
         let answer = asked.as_mut().and_then(|a| Some((a.at, a.answer()?)));
         if let Some((at, taken)) = answer {
@@ -513,6 +553,41 @@ impl HealthWatch {
         };
         let (put, taken) = self.notifier.enqueue_and_tell(self.to_admins(n));
         *asked = (started && put.may_go_later()).then_some(Asked { at: now, taken });
+    }
+
+    fn check_protected_drops(&self, h: SinkHealth, now: SystemTime) {
+        let Some((newly_dropped, total_protected)) =
+            lock(&self.protected_drops).take_due(h.dropped_protected, now)
+        else {
+            return;
+        };
+        tracing::error!(
+            newly_dropped,
+            total_protected,
+            "health: protected audit record(s) dropped from the audit sink; emailing the admins"
+        );
+        let n = Notice::plain("Protected audit records were dropped from Keyring's audit sink")
+            .footer(HEALTH_FOOTER)
+            .line("One or more high-value audit records (reveals, private key downloads, copies, shares, revokes, reveal-limit changes or purges) could not be delivered to Log Analytics and were dropped.")
+            .line("Reconcile the missing event(s) against Keyring's standard output console log immediately and inspect /status and /healthz/audit.")
+            .fact("Newly dropped protected records", newly_dropped.to_string())
+            .fact(
+                "Total protected records dropped since start",
+                total_protected.to_string(),
+            )
+            .link(
+                format!("{}/status", self.settings.base_url),
+                "Open Status in Keyring",
+            );
+        let (put, taken) = self.notifier.enqueue_and_tell(self.to_admins(n));
+        let mut st = lock(&self.protected_drops);
+        if put.may_go_later() {
+            st.asked = Some((Asked { at: now, taken }, total_protected - newly_dropped));
+        } else {
+            // Roll back so the next tick retries after AGAIN.
+            st.alerted = total_protected - newly_dropped;
+            st.again_at = Some(now + AGAIN);
+        }
     }
 
     fn check_notify(&self) {
@@ -839,9 +914,36 @@ mod tests {
             sent: 0,
             dropped_queue_full: dropped,
             dropped_rejected: 0,
+            dropped_protected: 0,
             dropped_at_shutdown: 0,
             failed_attempts: 0,
         }
+    }
+
+    #[test]
+    fn protected_drop_alert_fires_immediately_and_retries_if_untold() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let at = |s| t0 + Duration::from_secs(s);
+        let mut p = ProtectedDropAlert::default();
+        assert_eq!(p.take_due(0, at(0)), None);
+        // Immediate alarm on first protected drop without waiting 5 minutes.
+        assert_eq!(p.take_due(1, at(0)), Some((1, 1)));
+        // Same count does not repeat.
+        assert_eq!(p.take_due(1, at(30)), None);
+        // A later drop alerts immediately with the delta.
+        assert_eq!(p.take_due(3, at(60)), Some((2, 3)));
+        // If delivery failed, roll back and retry after AGAIN.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = tx.send(false);
+        p.asked = Some((
+            Asked {
+                at: at(60),
+                taken: rx,
+            },
+            1,
+        ));
+        assert_eq!(p.take_due(3, at(120)), None);
+        assert_eq!(p.take_due(3, at(60 + AGAIN.as_secs())), Some((2, 3)));
     }
 
     #[test]

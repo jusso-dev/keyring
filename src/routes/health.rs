@@ -40,7 +40,7 @@ pub(super) async fn audit(State(state): State<AppState>) -> impl IntoResponse {
             health_response(
                 Some(h.degraded),
                 format!(
-                    "status={}\nqueued={}\nin_flight={}\nlast_confirmed={}\nsent={}\ndropped_queue_full={}\ndropped_rejected={}\ndropped_at_shutdown={}\nfailed_attempts={}\n",
+                    "status={}\nqueued={}\nin_flight={}\nlast_confirmed={}\nsent={}\ndropped_queue_full={}\ndropped_rejected={}\ndropped_protected={}\ndropped_at_shutdown={}\nfailed_attempts={}\n",
                     if h.degraded { "degraded" } else { "ok" },
                     h.queued,
                     h.in_flight,
@@ -48,6 +48,7 @@ pub(super) async fn audit(State(state): State<AppState>) -> impl IntoResponse {
                     h.sent,
                     h.dropped_queue_full,
                     h.dropped_rejected,
+                    h.dropped_protected,
                     h.dropped_at_shutdown,
                     h.failed_attempts,
                 ),
