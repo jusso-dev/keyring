@@ -5,9 +5,11 @@
 //!   minutes): one email when the incident starts and one when it ends,
 //!   with drop counts, nothing in between.
 //! - **Dropped protected audit records:** immediate email (without waiting
-//!   five minutes, even if the sink is not degraded) whenever a reserved or
-//!   sensitive audit record (reveal, private key download, copy, share,
-//!   revoke, reveal-limit change or purge) is dropped from the audit sink.
+//!   five minutes, even if the sink is not degraded) on the first drop of a
+//!   reserved or sensitive audit record (reveal, private key download, copy,
+//!   share, revoke, reveal-limit change or purge), then at most once an hour
+//!   with the running total (plus one final email at shutdown if shutdown
+//!   dropped additional protected records).
 //! - **Refusal burst:** more than `KEYRING_NOTIFY_BURST_THRESHOLD` (default
 //!   20) `refused` or `denied` audit events from one person, or, with no
 //!   person on the event, from one client IP, in [`Tuning::burst_window`]
@@ -330,8 +332,10 @@ impl SecretStep {
 /// tried again.
 const AGAIN: Duration = Duration::from_secs(3600);
 
-/// Tracks protected audit drops already alerted to admins so each rise fires
-/// one immediate alarm email without waiting for `Tuning::sink_after`.
+/// Tracks protected audit drops already alerted to admins: fires immediately
+/// on the first drop (without waiting for `Tuning::sink_after`), then at most
+/// once per [`AGAIN`] (one hour) with the running total so repeated drops
+/// cannot exhaust `KEYRING_NOTIFY_RATE_PER_HOUR`.
 #[derive(Default)]
 struct ProtectedDropAlert {
     alerted: u64,
@@ -340,7 +344,17 @@ struct ProtectedDropAlert {
 }
 
 impl ProtectedDropAlert {
+    #[cfg(test)]
     fn take_due(&mut self, current: u64, now: SystemTime) -> Option<(u64, u64)> {
+        self.take_due_with_force(current, now, false)
+    }
+
+    fn take_due_with_force(
+        &mut self,
+        current: u64,
+        now: SystemTime,
+        force: bool,
+    ) -> Option<(u64, u64)> {
         if let Some((mut asked, before)) = self.asked.take() {
             match asked.answer() {
                 Some(true) => {}
@@ -351,10 +365,10 @@ impl ProtectedDropAlert {
                 }
             }
         }
-        if current > self.alerted && self.again_at.is_none_or(|at| now >= at) {
+        if current > self.alerted && (force || self.again_at.is_none_or(|at| now >= at)) {
             let newly = current - self.alerted;
             self.alerted = current;
-            self.again_at = None;
+            self.again_at = Some(now + AGAIN);
             return Some((newly, current));
         }
         None
@@ -489,6 +503,14 @@ impl HealthWatch {
         self.prune(now);
     }
 
+    /// Final check run during graceful shutdown after the audit sink has
+    /// finished flushing and before the email notifier closes, so any
+    /// protected audit records dropped at shutdown still trigger an email.
+    pub fn flush_protected_drop_alert(&self) {
+        let Some(sink) = &self.sink else { return };
+        self.check_protected_drops(sink.health(), self.clock.now(), true);
+    }
+
     /// Alert administrators immediately when the configured emergency account
     /// (`KEYRING_EMERGENCY_ACCOUNT_OID`) signs in.
     pub fn emergency_sign_in(&self, at: SystemTime) {
@@ -511,7 +533,7 @@ impl HealthWatch {
     fn check_sink(&self, now: SystemTime) {
         let Some(sink) = &self.sink else { return };
         let h = sink.health();
-        self.check_protected_drops(h, now);
+        self.check_protected_drops(h, now, false);
         let mut asked = lock(&self.sink_asked);
         let answer = asked.as_mut().and_then(|a| Some((a.at, a.answer()?)));
         if let Some((at, taken)) = answer {
@@ -555,9 +577,9 @@ impl HealthWatch {
         *asked = (started && put.may_go_later()).then_some(Asked { at: now, taken });
     }
 
-    fn check_protected_drops(&self, h: SinkHealth, now: SystemTime) {
+    fn check_protected_drops(&self, h: SinkHealth, now: SystemTime, force: bool) {
         let Some((newly_dropped, total_protected)) =
-            lock(&self.protected_drops).take_due(h.dropped_protected, now)
+            lock(&self.protected_drops).take_due_with_force(h.dropped_protected, now, force)
         else {
             return;
         };
@@ -930,20 +952,26 @@ mod tests {
         assert_eq!(p.take_due(1, at(0)), Some((1, 1)));
         // Same count does not repeat.
         assert_eq!(p.take_due(1, at(30)), None);
-        // A later drop alerts immediately with the delta.
-        assert_eq!(p.take_due(3, at(60)), Some((2, 3)));
-        // If delivery failed, roll back and retry after AGAIN.
+        // Further drops within the same hour must wait for the hourly summary
+        // instead of repeating every 30s and exhausting the hourly mail cap.
+        assert_eq!(p.take_due(3, at(60)), None);
+        assert_eq!(p.take_due(15, at(AGAIN.as_secs() - 1)), None);
+        // After an hour, one summary fires with the delta and running total.
+        assert_eq!(p.take_due(15, at(AGAIN.as_secs())), Some((14, 15)));
+        // Same total does not fire again.
+        assert_eq!(p.take_due(15, at(2 * AGAIN.as_secs())), None);
+        // If delivery failed, roll back and retry after AGAIN with the total.
         let (tx, rx) = tokio::sync::oneshot::channel();
         let _ = tx.send(false);
         p.asked = Some((
             Asked {
-                at: at(60),
+                at: at(AGAIN.as_secs()),
                 taken: rx,
             },
             1,
         ));
-        assert_eq!(p.take_due(3, at(120)), None);
-        assert_eq!(p.take_due(3, at(60 + AGAIN.as_secs())), Some((2, 3)));
+        assert_eq!(p.take_due(15, at(AGAIN.as_secs() + 60)), None);
+        assert_eq!(p.take_due(16, at(2 * AGAIN.as_secs())), Some((15, 16)));
     }
 
     #[test]

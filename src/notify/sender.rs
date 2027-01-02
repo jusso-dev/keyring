@@ -733,6 +733,27 @@ impl Notifier {
         }
     }
 
+    /// Wait up to [`Tuning::shutdown_grace`] for queued, in-flight and polled
+    /// emails to finish without closing the sender, so their `notify.*` audit
+    /// events reach the audit sink before it shuts down while leaving the
+    /// sender open for any final protected-drop health notice emitted during
+    /// sink shutdown.
+    pub async fn drain(&self) {
+        let deadline = Instant::now() + self.settings.tuning.shutdown_grace;
+        loop {
+            let idle = lock(&self.queue).len() == 0
+                && lock(&self.in_flight).is_none()
+                && lock(&self.polling).is_empty();
+            if idle || Instant::now() >= deadline {
+                return;
+            }
+            let wait = deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(25));
+            tokio::time::sleep(wait).await;
+        }
+    }
+
     /// Send what is queued, for up to [`Tuning::shutdown_grace`], then stop.
     /// Whatever is left is counted and gets a `notify.failed` event.
     pub async fn shutdown(&self) {

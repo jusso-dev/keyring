@@ -153,21 +153,11 @@ async fn main() -> ExitCode {
         stopping.begin();
     })
     .await;
-    // After the last request: stop the health timer, let the reads of vault
-    // owners queue their email, then send queued email, so its audit events
-    // reach the sink, then the sink's own queue, each for up to ten seconds.
-    if let Some(h) = health {
-        h.shutdown().await;
-    }
-    if let Some(a) = activity {
-        a.shutdown().await;
-    }
-    if let Some(n) = notifier {
-        n.shutdown().await;
-    }
-    if let Some(sink) = audit_sink {
-        sink.shutdown().await;
-    }
+    // After the last request: stop the health timer, finish activity lookups,
+    // drain queued email while the audit sink is still open, flush the audit
+    // sink, then send any final protected-drop health alarm before closing the
+    // email notifier.
+    keyring::shutdown_background(health, activity, notifier, audit_sink).await;
     if let Err(err) = served {
         tracing::error!(error = %err, "server error");
         return ExitCode::FAILURE;

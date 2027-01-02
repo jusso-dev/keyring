@@ -349,6 +349,9 @@ struct Queue {
     rows: VecDeque<QueuedRow>,
     reservations: usize,
     in_flight: usize,
+    /// Number of protected (`alarm_on_drop`) rows in the currently in-flight
+    /// batch, so an aborted/hung shutdown counts them in `dropped_protected`.
+    in_flight_protected: usize,
     last_confirmed: Option<SystemTime>,
     /// Wake the sender early (used on startup to probe the sink right away).
     flush_soon: bool,
@@ -731,7 +734,9 @@ impl AuditSink {
         q.probe_pending = false;
         q.recovery = None;
         let rows = std::mem::take(&mut q.rows);
-        let protected = rows.iter().filter(|r| r.alarm_on_drop).count() as u64;
+        let in_flight_protected = std::mem::take(&mut q.in_flight_protected) as u64;
+        let protected =
+            rows.iter().filter(|r| r.alarm_on_drop).count() as u64 + in_flight_protected;
         self.note_protected_drops(protected, "shutdown");
         rows.len() + std::mem::take(&mut q.in_flight)
     }
@@ -774,7 +779,7 @@ impl AuditSink {
                 if !flush_all && !in_recovery && queued_len < self.tuning.batch_max {
                     break;
                 }
-                let Some((batch, kind)) = self.next_batch(false) else {
+                let Some((batch, kind)) = self.next_batch() else {
                     break;
                 };
                 match self.deliver(batch, kind, None, &mut stop).await {
@@ -816,26 +821,46 @@ impl AuditSink {
                 tokio::time::sleep(wait).await;
             }
         }
-        while let Some((batch, kind)) = self.next_batch(true) {
+        let mut shutdown_backoff = self.tuning.backoff_first;
+        while let Some((batch, kind)) = self.next_batch() {
             if Instant::now() >= deadline {
                 let protected = batch.iter().filter(|r| r.alarm_on_drop).count() as u64;
                 self.note_protected_drops(protected, "shutdown");
                 self.drop_in_flight(&self.counts.dropped_at_shutdown);
                 continue;
             }
-            if self
-                .deliver(batch, kind, Some(deadline), &mut stop)
-                .await
-                .is_err()
-            {
-                // This batch could not be delivered before the deadline (e.g.
-                // Retry-After or timeout). Stop immediately so later batches
-                // are never sent out of order or inside a Retry-After window.
-                let rows = std::mem::take(&mut lock(&self.queue).rows);
-                let protected = rows.iter().filter(|r| r.alarm_on_drop).count() as u64;
-                self.note_protected_drops(protected, "shutdown");
-                self.count_shutdown_drop(rows.len());
-                break;
+            match self.deliver(batch, kind, Some(deadline), &mut stop).await {
+                Ok(Delivery::Ok) => {
+                    shutdown_backoff = self.tuning.backoff_first;
+                }
+                Ok(Delivery::Halved | Delivery::ProbeEndpoint) => {
+                    // Continue halving / probing / retesting until settled or
+                    // shutdown grace runs out.
+                }
+                Ok(Delivery::Rejected) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left <= shutdown_backoff {
+                        let rows = std::mem::take(&mut lock(&self.queue).rows);
+                        let protected = rows.iter().filter(|r| r.alarm_on_drop).count() as u64;
+                        self.note_protected_drops(protected, "rejected_at_shutdown");
+                        self.counts
+                            .dropped_rejected
+                            .fetch_add(rows.len() as u64, Ordering::Relaxed);
+                        break;
+                    }
+                    tokio::time::sleep(shutdown_backoff).await;
+                    shutdown_backoff = (shutdown_backoff * 2).min(self.tuning.backoff_max);
+                }
+                Err(_) => {
+                    // This batch could not be delivered before the deadline (e.g.
+                    // Retry-After or timeout). Stop immediately so later batches
+                    // are never sent out of order or inside a Retry-After window.
+                    let rows = std::mem::take(&mut lock(&self.queue).rows);
+                    let protected = rows.iter().filter(|r| r.alarm_on_drop).count() as u64;
+                    self.note_protected_drops(protected, "shutdown");
+                    self.count_shutdown_drop(rows.len());
+                    break;
+                }
             }
         }
     }
@@ -851,14 +876,15 @@ impl AuditSink {
     /// `RejectionRecovery::send_limit` (halving) and runs an endpoint check
     /// after `SINGLE_ROW_RETRIES` single-row refusals. A row too big to ever
     /// send is dropped and counted once.
-    fn next_batch(&self, shutting_down: bool) -> Option<(Vec<QueuedRow>, BatchKind)> {
+    fn next_batch(&self) -> Option<(Vec<QueuedRow>, BatchKind)> {
         let mut q = lock(&self.queue);
-        if !shutting_down && let Some(rec) = q.recovery {
+        if let Some(rec) = q.recovery {
             match rec.stage {
                 ProbeStage::CheckEndpoint => {
                     if !q.rows.is_empty() {
                         let probe = self.fresh_probe_row();
                         q.in_flight = 1;
+                        q.in_flight_protected = 0;
                         return Some((vec![probe], BatchKind::EndpointCheck));
                     }
                     q.recovery = None;
@@ -872,7 +898,7 @@ impl AuditSink {
             }
         }
 
-        let (kind, limit) = if !shutting_down && let Some(rec) = q.recovery {
+        let (kind, limit) = if let Some(rec) = q.recovery {
             if rec.stage == ProbeStage::RetestFront {
                 (BatchKind::RetestFront, 1)
             } else {
@@ -912,12 +938,14 @@ impl AuditSink {
             batch.push(q.rows.pop_front().expect("row at front"));
         }
         q.in_flight = batch.len();
+        q.in_flight_protected = batch.iter().filter(|r| r.alarm_on_drop).count();
         (!batch.is_empty()).then_some((batch, kind))
     }
 
     // A status snapshot must never show a batch both waiting and lost.
     fn drop_in_flight(&self, counter: &AtomicU64) {
         let mut q = lock(&self.queue);
+        q.in_flight_protected = 0;
         counter.fetch_add(std::mem::take(&mut q.in_flight) as u64, Ordering::Relaxed);
     }
 
@@ -943,6 +971,8 @@ impl AuditSink {
             Ok((batch, Ok(b))) => (batch, b),
             _ => {
                 tracing::warn!("audit sink: could not compress a batch");
+                let protected = lock(&self.queue).in_flight_protected as u64;
+                self.note_protected_drops(protected, "compression_error");
                 self.drop_in_flight(&self.counts.dropped_rejected);
                 return Ok(Delivery::Rejected);
             }
@@ -972,6 +1002,7 @@ impl AuditSink {
                         let mut q = lock(&self.queue);
                         q.last_confirmed = Some(SystemTime::now());
                         q.in_flight = 0;
+                        q.in_flight_protected = 0;
                         q.probe_pending = false;
                         match kind {
                             BatchKind::Normal => {
@@ -992,11 +1023,25 @@ impl AuditSink {
                                     if rec.unsettled == 0 {
                                         q.recovery = None;
                                         clear_failing = true;
-                                    } else if delivered == 1 && rec.send_limit == 1 {
+                                    } else if delivered == 1
+                                        && rec.send_limit == 1
+                                        && rec.halved_size > 1
+                                    {
                                         // First-row probe or retest succeeded:
                                         // advance to the halved batch size for
                                         // the rest.
-                                        rec.send_limit = rec.halved_size.max(1);
+                                        rec.send_limit = rec.halved_size;
+                                    } else {
+                                        // Grow batch size back by doubling on
+                                        // each accepted batch so one poison row
+                                        // does not drain the rest one by one.
+                                        let next = rec
+                                            .send_limit
+                                            .saturating_mul(2)
+                                            .min(self.tuning.batch_max)
+                                            .max(1);
+                                        rec.send_limit = next;
+                                        rec.halved_size = next;
                                     }
                                 } else {
                                     clear_failing = true;
@@ -1039,101 +1084,25 @@ impl AuditSink {
                         let mut q = lock(&self.queue);
                         q.probe_pending = false;
                         q.in_flight = 0;
-                        if deadline.is_some() {
-                            if !matches!(kind, BatchKind::EndpointCheck) {
-                                self.counts
-                                    .dropped_rejected
-                                    .fetch_add(batch.len() as u64, Ordering::Relaxed);
-                                let protected =
-                                    batch.iter().filter(|r| r.alarm_on_drop).count() as u64;
-                                self.note_protected_drops(protected, "rejected_at_shutdown");
+                        q.in_flight_protected = 0;
+                        match kind {
+                            BatchKind::EndpointCheck => {
+                                // Even the full-schema probe was refused:
+                                // the endpoint or collection rule is broken,
+                                // not rows[0]. Drop nothing and stay failing.
+                                if let Some(rec) = q.recovery.as_mut() {
+                                    rec.single_refusals = 0;
+                                    rec.stage = ProbeStage::Normal;
+                                    rec.send_limit = 1;
+                                }
+                                Delivery::Rejected
                             }
-                            Delivery::Rejected
-                        } else {
-                            match kind {
-                                BatchKind::EndpointCheck => {
-                                    // Even the reveal-shaped probe was refused:
-                                    // the endpoint or collection rule is broken,
-                                    // not rows[0]. Drop nothing and stay failing.
-                                    if let Some(rec) = q.recovery.as_mut() {
-                                        rec.single_refusals = 0;
-                                        rec.stage = ProbeStage::Normal;
-                                        rec.send_limit = 1;
-                                    }
-                                    Delivery::Rejected
-                                }
-                                BatchKind::RetestFront => {
-                                    if retried {
-                                        // The retest met a transient wait (e.g.
-                                        // 503/429) since the probe succeeded:
-                                        // treat this refusal as an ordinary
-                                        // single-row refusal and count from zero.
-                                        let n = batch.len();
-                                        for row in batch.into_iter().rev() {
-                                            q.rows.push_front(row);
-                                        }
-                                        let rec = q.recovery.get_or_insert(RejectionRecovery {
-                                            unsettled: n,
-                                            send_limit: 1,
-                                            halved_size: (n / 2).max(1),
-                                            single_refusals: 0,
-                                            stage: ProbeStage::Normal,
-                                        });
-                                        rec.send_limit = 1;
-                                        rec.single_refusals = 0;
-                                        rec.stage = ProbeStage::Normal;
-                                        Delivery::Rejected
-                                    } else {
-                                        // Endpoint just accepted a full-schema
-                                        // probe AND refused this row alone
-                                        // immediately with no retry wait:
-                                        // drop it once and send the rest at once.
-                                        for poison in batch {
-                                            self.counts
-                                                .dropped_rejected
-                                                .fetch_add(1, Ordering::Relaxed);
-                                            if poison.alarm_on_drop {
-                                                self.note_protected_drops(1, "rejected_alone");
-                                            } else {
-                                                tracing::warn!(
-                                                    "audit sink: dropped one permanently refused audit event after full-schema probe succeeded and immediate retest failed"
-                                                );
-                                            }
-                                        }
-                                        if !q.rows.is_empty() {
-                                            q.flush_soon = true;
-                                        }
-                                        if let Some(rec) = q.recovery.as_mut() {
-                                            rec.unsettled = rec.unsettled.saturating_sub(1);
-                                            rec.single_refusals = 0;
-                                            rec.stage = ProbeStage::Normal;
-                                            if rec.unsettled == 0 {
-                                                q.recovery = None;
-                                                clear_failing = true;
-                                            } else {
-                                                rec.send_limit = rec.halved_size.max(1);
-                                            }
-                                        } else {
-                                            clear_failing = true;
-                                        }
-                                        Delivery::ProbeEndpoint
-                                    }
-                                }
-                                BatchKind::Normal => {
-                                    let n = batch.len();
-                                    for row in batch.into_iter().rev() {
-                                        q.rows.push_front(row);
-                                    }
-                                    q.recovery = Some(RejectionRecovery {
-                                        unsettled: n,
-                                        send_limit: 1,
-                                        halved_size: (n / 2).max(1),
-                                        single_refusals: u32::from(n == 1),
-                                        stage: ProbeStage::Normal,
-                                    });
-                                    Delivery::Rejected
-                                }
-                                BatchKind::Recovery => {
+                            BatchKind::RetestFront => {
+                                if retried {
+                                    // The retest met a transient wait (e.g.
+                                    // 503/429) since the probe succeeded:
+                                    // treat this refusal as an ordinary
+                                    // single-row refusal and count from zero.
                                     let n = batch.len();
                                     for row in batch.into_iter().rev() {
                                         q.rows.push_front(row);
@@ -1145,29 +1114,101 @@ impl AuditSink {
                                         single_refusals: 0,
                                         stage: ProbeStage::Normal,
                                     });
-                                    if n > 1 {
-                                        let halved = (n / 2).max(1);
-                                        rec.halved_size = halved;
-                                        rec.send_limit = halved;
-                                        rec.single_refusals = 0;
-                                        rec.stage = ProbeStage::Normal;
-                                        Delivery::Halved
-                                    } else if retried {
-                                        // After a retry wait (429/5xx), start
-                                        // counting single-row refusals from zero.
-                                        rec.send_limit = 1;
-                                        rec.single_refusals = 0;
-                                        rec.stage = ProbeStage::Normal;
-                                        Delivery::Rejected
-                                    } else {
-                                        rec.send_limit = 1;
-                                        rec.single_refusals = rec.single_refusals.saturating_add(1);
-                                        if rec.single_refusals >= SINGLE_ROW_RETRIES {
-                                            rec.stage = ProbeStage::CheckEndpoint;
-                                            Delivery::ProbeEndpoint
+                                    rec.send_limit = 1;
+                                    rec.single_refusals = 0;
+                                    rec.stage = ProbeStage::Normal;
+                                    Delivery::Rejected
+                                } else {
+                                    // Endpoint just accepted a full-schema
+                                    // probe AND refused this row alone
+                                    // immediately with no retry wait:
+                                    // drop it once and send the rest at once.
+                                    for poison in batch {
+                                        self.counts
+                                            .dropped_rejected
+                                            .fetch_add(1, Ordering::Relaxed);
+                                        if poison.alarm_on_drop {
+                                            self.note_protected_drops(1, "rejected_alone");
                                         } else {
-                                            Delivery::Rejected
+                                            tracing::warn!(
+                                                "audit sink: dropped one permanently refused audit event after full-schema probe succeeded and immediate retest failed"
+                                            );
                                         }
+                                    }
+                                    if !q.rows.is_empty() {
+                                        q.flush_soon = true;
+                                    }
+                                    if let Some(rec) = q.recovery.as_mut() {
+                                        rec.unsettled = rec.unsettled.saturating_sub(1);
+                                        rec.single_refusals = 0;
+                                        rec.stage = ProbeStage::Normal;
+                                        if rec.unsettled == 0 {
+                                            q.recovery = None;
+                                            clear_failing = true;
+                                        } else {
+                                            rec.send_limit = rec.halved_size.max(1);
+                                        }
+                                    } else {
+                                        clear_failing = true;
+                                    }
+                                    Delivery::ProbeEndpoint
+                                }
+                            }
+                            BatchKind::Normal => {
+                                let n = batch.len();
+                                for row in batch.into_iter().rev() {
+                                    q.rows.push_front(row);
+                                }
+                                q.recovery = Some(RejectionRecovery {
+                                    unsettled: n,
+                                    send_limit: 1,
+                                    halved_size: (n / 2).max(1),
+                                    single_refusals: u32::from(n == 1),
+                                    stage: ProbeStage::Normal,
+                                });
+                                // During shutdown, start probing and halving a
+                                // refused multi-row batch immediately instead
+                                // of sleeping away shutdown_grace.
+                                if deadline.is_some() && n > 1 {
+                                    Delivery::Halved
+                                } else {
+                                    Delivery::Rejected
+                                }
+                            }
+                            BatchKind::Recovery => {
+                                let n = batch.len();
+                                for row in batch.into_iter().rev() {
+                                    q.rows.push_front(row);
+                                }
+                                let rec = q.recovery.get_or_insert(RejectionRecovery {
+                                    unsettled: n,
+                                    send_limit: 1,
+                                    halved_size: (n / 2).max(1),
+                                    single_refusals: 0,
+                                    stage: ProbeStage::Normal,
+                                });
+                                if n > 1 {
+                                    let halved = (n / 2).max(1);
+                                    rec.halved_size = halved;
+                                    rec.send_limit = halved;
+                                    rec.single_refusals = 0;
+                                    rec.stage = ProbeStage::Normal;
+                                    Delivery::Halved
+                                } else if retried {
+                                    // After a retry wait (429/5xx), start
+                                    // counting single-row refusals from zero.
+                                    rec.send_limit = 1;
+                                    rec.single_refusals = 0;
+                                    rec.stage = ProbeStage::Normal;
+                                    Delivery::Rejected
+                                } else {
+                                    rec.send_limit = 1;
+                                    rec.single_refusals = rec.single_refusals.saturating_add(1);
+                                    if rec.single_refusals >= SINGLE_ROW_RETRIES {
+                                        rec.stage = ProbeStage::CheckEndpoint;
+                                        Delivery::ProbeEndpoint
+                                    } else {
+                                        Delivery::Rejected
                                     }
                                 }
                             }
@@ -1205,6 +1246,7 @@ impl AuditSink {
                                     // before the endpoint said to.
                                     let mut q = lock(&self.queue);
                                     q.in_flight = 0;
+                                    q.in_flight_protected = 0;
                                     match kind {
                                         BatchKind::EndpointCheck => {}
                                         BatchKind::Normal
@@ -1388,7 +1430,7 @@ mod tests {
         drop(restored);
         ev.item_name = Some("protected".into());
         in_flight.commit(&ev);
-        let (batch, kind) = sink.next_batch(false).unwrap();
+        let (batch, kind) = sink.next_batch().unwrap();
         assert_eq!(kind, BatchKind::Normal);
         assert_eq!(batch.len(), 2);
         let protected: Value = serde_json::from_slice(&batch[1].bytes).unwrap();

@@ -2463,3 +2463,163 @@ async fn retest_after_retry_wait_resets_count_and_does_not_drop_good_reveal() {
     );
     r.sink.shutdown().await;
 }
+
+/// During shutdown, a refused multi-row batch (e.g. a proxy 413 body limit)
+/// must be halved and delivered within `shutdown_grace` rather than dropped
+/// whole.
+#[tokio::test]
+async fn shutdown_halves_refused_batch_instead_of_dropping_whole() {
+    let r = rig(Tuning {
+        flush_every: Duration::from_secs(3600),
+        batch_max: 20,
+        backoff_first: Duration::from_secs(60),
+        backoff_max: Duration::from_secs(60),
+        shutdown_grace: Duration::from_secs(3),
+        ..quick()
+    })
+    .await;
+    *r.ingest.state.reject_if.lock().unwrap() =
+        Some(Box::new(|rows| (rows.len() > 2).then_some(413)));
+    for n in 0..20 {
+        r.sink.enqueue(&event(n));
+    }
+    r.sink.shutdown().await;
+    let h = r.sink.health();
+    assert_eq!(
+        h.dropped_rejected, 0,
+        "shutdown must halve refused batch: {h:?}"
+    );
+    assert_eq!(h.dropped_protected, 0, "{h:?}");
+    assert_eq!(h.dropped_at_shutdown, 0, "{h:?}");
+    assert_eq!(h.sent, 20, "{h:?}");
+    assert_eq!(r.ingest.state.rows().len(), 20);
+}
+
+/// After isolating and dropping one poison row from a large batch, the recovery
+/// batch size must double on each accepted batch instead of draining the rest
+/// of the queue one by one while `failing` is set.
+#[tokio::test]
+async fn batch_size_grows_back_after_isolating_poison_row() {
+    let r = rig(Tuning {
+        flush_every: Duration::from_millis(50),
+        batch_max: 64,
+        degraded_after: Duration::from_secs(60),
+        ..quick()
+    })
+    .await;
+    r.sink.enqueue(&event(999));
+    until("baseline confirmed", || r.sink.health().sent == 1).await;
+
+    *r.ingest.state.reject_if.lock().unwrap() = Some(Box::new(|rows| {
+        rows.iter()
+            .any(|row| row["ItemName"] == "poison-secret")
+            .then_some(400)
+    }));
+
+    for n in 0..64 {
+        let mut ev = event(n);
+        if n == 10 {
+            ev.item_name = Some("poison-secret".into());
+        }
+        r.sink.enqueue(&ev);
+    }
+
+    until("all 63 good rows delivered and 1 poison dropped", || {
+        r.sink.health().sent == 64 && r.sink.health().dropped_rejected == 1 && !r.sink.degraded()
+    })
+    .await;
+    let accepted_calls = r.ingest.state.accepted.lock().unwrap().len();
+    assert!(
+        accepted_calls <= 20,
+        "batch size must grow back by doubling after poison isolation; took {accepted_calls} accepted calls for 63 good rows"
+    );
+    r.sink.shutdown().await;
+}
+
+/// A protected audit record that is in flight on a hung ingestion request when
+/// `shutdown_grace` expires must be counted in `dropped_protected` (and raise
+/// an alarm), not only as an ordinary shutdown drop.
+#[tokio::test]
+async fn in_flight_protected_row_at_hung_shutdown_counts_as_dropped_protected() {
+    let r = rig(Tuning {
+        flush_every: Duration::from_millis(30),
+        shutdown_grace: Duration::from_millis(200),
+        ..quick()
+    })
+    .await;
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (_release_tx, release_rx) = tokio::sync::oneshot::channel();
+    *r.ingest.state.pause.lock().unwrap() = Some((entered_tx, release_rx));
+
+    r.sink.enqueue(&event(1));
+    tokio::time::timeout(Duration::from_secs(5), entered_rx)
+        .await
+        .expect("reveal entered ingestion")
+        .unwrap();
+    assert_eq!(r.sink.health().in_flight, 1);
+    assert_eq!(r.sink.health().queued, 0);
+
+    r.sink.shutdown().await;
+    let h = r.sink.health();
+    assert_eq!(h.dropped_at_shutdown, 1, "{h:?}");
+    assert_eq!(
+        h.dropped_protected, 1,
+        "in-flight protected row lost on hung shutdown must increment dropped_protected: {h:?}"
+    );
+}
+
+/// If `audit_sink.shutdown()` drops a protected audit record (for example
+/// because ingestion is unreachable or hung past `shutdown_grace`),
+/// `shutdown_background` still delivers the protected-drop health email to
+/// `KEYRING_NOTIFY_ADMINS` before closing the notifier.
+#[tokio::test]
+async fn shutdown_background_emails_admins_when_sink_drops_protected_row_at_shutdown() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let acs = support::acs::start().await;
+    let mut extra = sink_settings(&ingest, &identity);
+    extra.extend([
+        (
+            "KEYRING_NOTIFY_ACS_ENDPOINT",
+            "https://keyring-test.australia.communication.azure.com".to_owned(),
+        ),
+        (
+            "KEYRING_NOTIFY_SENDER",
+            "DoNotReply@mail.example.com".to_owned(),
+        ),
+        ("KEYRING_NOTIFY_ADMINS", "ops@example.com".to_owned()),
+        ("KEYRING_NOTIFY_TYPES", "health".to_owned()),
+        ("KEYRING_TEST_NOTIFY_ACS_URL", acs.url()),
+    ]);
+    let w = support::world_configured(extra, |c| {
+        c.audit_sink.as_mut().unwrap().tuning = Tuning {
+            flush_every: Duration::from_secs(3600),
+            shutdown_grace: Duration::from_millis(200),
+            ..quick()
+        };
+    })
+    .await;
+    let sink = w.state.audit_sink.clone().unwrap();
+    *ingest.state.always.lock().unwrap() = Some(503);
+    sink.enqueue(&event(1));
+
+    keyring::shutdown_background(
+        w.state.health.clone(),
+        w.state.activity.clone(),
+        w.state.notifier.clone(),
+        w.state.audit_sink.clone(),
+    )
+    .await;
+
+    assert_eq!(sink.health().dropped_protected, 1);
+    let sent = acs.state.attempts();
+    assert_eq!(sent.len(), 1, "shutdown protected drop must email admins");
+    let body_text = sent[0].body["content"]["plainText"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        body_text.contains("Protected audit records were dropped from Keyring's audit sink"),
+        "{body_text}"
+    );
+    assert!(acs.state.violations().is_empty());
+}

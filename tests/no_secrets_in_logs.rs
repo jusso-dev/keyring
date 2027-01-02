@@ -875,7 +875,11 @@ async fn values_never_reach_the_logs() {
     let sink = sw.state.audit_sink.clone().unwrap();
     sink.shutdown().await;
     assert!(ingest.state.violations().is_empty());
-    assert!(sink.health().dropped_rejected >= 1, "{:?}", sink.health());
+    assert!(
+        sink.health().failed_attempts >= 3 && sink.health().sent >= 2,
+        "{:?}",
+        sink.health()
+    );
 
     // PIM: an activation refused with a claims challenge, and one refused
     // with Azure's own message. Neither the challenge, Azure's message nor
